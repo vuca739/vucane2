@@ -79,10 +79,8 @@
   });
   document.addEventListener('playing', function(e){
     var v = e.target;
-    if (v && v.tagName === 'VIDEO' && isMain(v)) { autoDone = true; revealUi(); }
+    if (v && v.tagName === 'VIDEO' && isMain(v)) autoDone = true;
   }, true);
-  function revealUi(){ try { document.documentElement.setAttribute('data-pl-ok', '1'); } catch(e){} }
-  setTimeout(revealUi, 12000);   // du phim khong chay thi van hien nut Play cho nguoi dung bam
   var playSel = '.jw-icon-display,.vjs-big-play-button,.plyr__control--overlaid,.play-btn,.btn-play,.fp-play,.jw-display-icon-container,[aria-label="Play"],[aria-label="Phát"],[title="Play"]';
   function autoplay(inAd){
     if (autoDone || apDone || inAd || Date.now() - apT0 > 20000) return;
@@ -183,8 +181,7 @@
       if (!par) return;
       var st0 = document.createElement('style');
       st0.textContent = '#stream-guard-message{display:none!important}*:has(>#stream-guard-message){display:none!important}' +
-        'html:not([data-pl-ok]) .jw-display-icon-container,html:not([data-pl-ok]) .jw-icon-display,html:not([data-pl-ok]) .jw-display .jw-icon,' +
-        'html:not([data-pl-ok]) .jw-preview,html:not([data-pl-ok]) .jw-spinner,html:not([data-pl-ok]) .jw-svg-icon-buffer{opacity:0!important}';
+        '.jw-display-icon-container,.jw-icon-display,.jw-display .jw-icon,.jw-preview,.jw-spinner,.jw-svg-icon-buffer{opacity:0!important}';
       par.appendChild(st0);
       guardCss = true;
     } catch(e){}

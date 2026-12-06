@@ -70,7 +70,7 @@
   var skipRe = /^\s*(bỏ qua|bo qua|skip|skip ad|skip ads|bỏ qua quảng cáo|đóng thông báo|dong thong bao)\s*$/i;
   function visible(el){ var r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
   // Tu dong phat phim (toi da 20 giay dau sau khi mo trang), khong ep phat lai neu nguoi dung tam dung
-  var apT0 = Date.now(), apDone = false, apClick = 0;
+  var apT0 = Date.now(), apBoot = Date.now(), apDone = false, apClick = 0;
   // Khi phim that da chay hoac nguoi dung da cham/bam vao player: NGUNG moi lenh tu dong phat,
   // de nguoi dung pause duoc ma khong bi tu bat lai.
   var autoDone = false;
@@ -130,6 +130,26 @@
     }
     return box;
   }
+  // Go anh nen/poster (hinh vong elip + tam giac gian meo, nen xam) phu len video luc moi mo.
+  // Khong dung toi icon (.jw-icon: nut do Play/Pause), thanh dieu khien, chu "Dang tai".
+  var posterSkip = '.jw-icon,.jw-controlbar,.jw-title,.jw-settings-menu,.jw-captions,.jw-nextup-container,.jw-slider-time,.jw-tooltip,.jw-rightclick,.jw-text';
+  function killPoster(){
+    try {
+      var vs = document.querySelectorAll('video');
+      for (var i = 0; i < vs.length; i++) {
+        if (vs[i].hasAttribute('poster') || vs[i].poster) { vs[i].removeAttribute('poster'); try { vs[i].poster = ''; } catch(e1){} }
+      }
+      var all = document.querySelectorAll('.jwplayer *, .jw-wrapper *');
+      for (var k = 0; k < all.length; k++) {
+        var el = all[k], tg = el.tagName;
+        if (tg === 'VIDEO' || tg === 'SCRIPT' || tg === 'STYLE' || tg === 'path' || tg === 'svg' || tg === 'g') continue;
+        if (el.closest && el.closest(posterSkip)) continue;
+        if (tg === 'IMG' || tg === 'PICTURE') { el.style.setProperty('opacity', '0', 'important'); continue; }
+        var bi = window.getComputedStyle(el).backgroundImage;
+        if (bi && bi !== 'none') el.style.setProperty('background-image', 'none', 'important');
+      }
+    } catch(e){}
+  }
   function kickPlay(){
     if (autoDone) return;
     try { var j = window.jwplayer && window.jwplayer(); if (j && j.getState) { var s = j.getState(); if (s === 'paused' || s === 'idle') j.play(true); } } catch(e){}
@@ -173,7 +193,8 @@
       var st0 = document.createElement('style');
       st0.textContent = '#stream-guard-message{display:none!important}*:has(>#stream-guard-message){display:none!important}' +
         // Chi bo lop nen xam/mo phu len video; GIU nguyen icon Play/Pause, chu "Dang tai", thanh dieu khien
-        '.jw-controls,.jw-controls-backdrop,.jw-preview,.jw-display{background:transparent!important;background-image:none!important}' +
+        '.jw-controls,.jw-controls-backdrop,.jw-preview,.jw-display,.jw-display-icon-container{background:transparent!important;background-image:none!important}' +
+        '.jw-preview{display:none!important}' +
         '.jwplayer,.jw-wrapper,.jw-media{background-color:#000!important}';
       par.appendChild(st0);
       guardCss = true;
@@ -248,6 +269,15 @@
       var el = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
       if (el) { var cn = (el.className && el.className.baseVal !== undefined) ? el.className.baseVal : el.className;
                 info.el = el.tagName + '#' + el.id + '.' + cn + ' ' + (el.outerHTML || '').slice(0, 140); }
+      try {
+        var stk = document.elementsFromPoint(window.innerWidth / 2, window.innerHeight / 2), ss = [];
+        for (var q = 0; q < stk.length && q < 9; q++) {
+          var e2 = stk[q], c2 = (e2.className && e2.className.baseVal !== undefined) ? e2.className.baseVal : e2.className;
+          var cs2 = window.getComputedStyle(e2);
+          ss.push(e2.tagName + '#' + e2.id + '.' + String(c2).slice(0, 40) + ' bg=' + (cs2.backgroundImage || '').slice(0, 30) + '/' + cs2.backgroundColor + ' ' + Math.round(e2.getBoundingClientRect().width) + 'x' + Math.round(e2.getBoundingClientRect().height));
+        }
+        info.stack = ss;
+      } catch(e3){}
       var v0 = document.querySelector('video');
       if (v0) info.vid = {p: v0.paused, t: v0.currentTime, d: v0.duration, rs: v0.readyState,
                           src: (v0.currentSrc || '').slice(0, 70), err: v0.error ? v0.error.code : 0};
@@ -265,6 +295,7 @@
     // Bang thong bao "Chua tai duoc quang cao" cua trang: an di + bam "Dong thong bao" roi phat tiep
     var g = document.getElementById('stream-guard-message');
     if (g) dismissNotice(g);
+    if (Date.now() - apBoot < 90000) killPoster();
     autoplay(inAd);
     jwTick(inAd);
     endPoll();

@@ -13,7 +13,6 @@ class ListActivity : AppCompatActivity() {
     private var langFilter: String? = null
     private var paths: List<String> = emptyList()
     private var matcher: ((Film) -> Boolean)? = null
-    private var prepared = false
     private var page = 0
     private var totalPages = 1
     private var loading = false
@@ -31,7 +30,7 @@ class ListActivity : AppCompatActivity() {
 
         /**
          * Lọc kết hợp nhiều tiêu chí (thể loại + quốc gia + năm + từ khoá ...).
-         * API chỉ lọc được từng tiêu chí riêng, nên app lấy từng danh sách rồi giao nhau (xem prepareMulti).
+         * API chỉ lọc được từng tiêu chí riêng, nên app lấy từng danh sách rồi giao nhau (xem startScan).
          */
         fun startMulti(ctx: Context, title: String, paths: List<String>, langFilter: String?) {
             val i = Intent(ctx, ListActivity::class.java)
@@ -42,7 +41,7 @@ class ListActivity : AppCompatActivity() {
             ctx.startActivity(i)
         }
 
-        private const val SCAN_PAGES = 25
+        private const val MAX_PAGES = 400
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,57 +79,129 @@ class ListActivity : AppCompatActivity() {
         grid.films.clear()
         grid.notifyChanged()
         grid.showStatus(null)
-        if (paths.size > 1 && !prepared) prepareMulti() else loadNext()
+        if (paths.size > 1) startScan() else loadNext()
     }
 
     /**
-     * Nhiều tiêu chí: lấy trang 1 của mọi tiêu chí, chọn tiêu chí ít trang nhất làm danh sách chính
-     * (duyệt đủ mọi trang), các tiêu chí còn lại quét tối đa SCAN_PAGES trang để lấy tập slug cần giao.
+     * Nhiều tiêu chí: API chỉ lọc được từng tiêu chí riêng nên app quét MỌI trang của từng tiêu chí
+     * (song song 6 luồng, các trang xen kẽ nhau) rồi giao các tập phim lại.
+     * Kết quả hiện dần ngay khi quét (không chờ quét xong) và được nhớ 10 phút nên lọc lại rất nhanh.
      */
-    private fun prepareMulti() {
+    private fun startScan() {
         val my = token
         loading = true
         grid.setRefreshing(true)
-        Api.background {
+        grid.showStatus("Đang quét bộ lọc…")
+        val lf = langFilter
+        val ps = paths
+        val n = ps.size
+        Thread {
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
             try {
-                val firsts = paths.map { Api.filmsSync(it, 1) }
+                // 1) Trang 1 của mọi tiêu chí (song song) để biết tổng số trang
+                val firsts = arrayOfNulls<PageResult>(n)
+                val errs = arrayOfNulls<Exception>(n)
+                val fs = ArrayList<java.util.concurrent.Future<*>>()
+                for (i in 0 until n) fs.add(pool.submit {
+                    try { firsts[i] = Api.filmsCached(ps[i], 1) } catch (e: Exception) { errs[i] = e }
+                })
+                for (f in fs) f.get()
+                for (i in 0 until n) if (firsts[i] == null) throw (errs[i] ?: ApiException("Lỗi tải dữ liệu"))
+
+                val totals = IntArray(n) { Math.min(firsts[it]!!.totalPages, MAX_PAGES) }
                 var primary = 0
-                for (i in firsts.indices) if (firsts[i].totalPages < firsts[primary].totalPages) primary = i
-                val sets = ArrayList<HashSet<String>>()
-                var truncated = false
-                val threads = ArrayList<Thread>()
-                for (i in paths.indices) {
-                    if (i == primary) continue
-                    val set = HashSet<String>()
-                    for (f in firsts[i].films) set.add(f.slug)
-                    sets.add(set)
-                    val total = firsts[i].totalPages
-                    if (total > SCAN_PAGES) truncated = true
-                    val th = Thread {
-                        for (pg in 2..Math.min(total, SCAN_PAGES)) {
-                            if (my != token) return@Thread
+                for (i in 0 until n) if (totals[i] < totals[primary]) primary = i
+                val sets = Array(n) { java.util.concurrent.ConcurrentHashMap.newKeySet<String>() }
+                val primPages = arrayOfNulls<List<Film>>(totals[primary])
+                for (i in 0 until n) for (f in firsts[i]!!.films) sets[i].add(f.slug)
+                primPages[0] = firsts[primary]!!.films
+                val truncated = (0 until n).any { firsts[it]!!.totalPages > MAX_PAGES }
+
+                // 2) Hàng đợi trang xen kẽ giữa các tiêu chí: trang 2 của mọi tiêu chí, rồi trang 3, ...
+                val queue = java.util.concurrent.ConcurrentLinkedQueue<IntArray>()
+                var maxT = 1
+                for (i in 0 until n) if (totals[i] > maxT) maxT = totals[i]
+                for (pg in 2..maxT) for (i in 0 until n) if (pg <= totals[i]) queue.add(intArrayOf(i, pg))
+                val totalPages = totals.sum()
+                val done = java.util.concurrent.atomic.AtomicInteger(n)
+                val failed = java.util.concurrent.atomic.AtomicInteger(0)
+
+                val workers = ArrayList<java.util.concurrent.Future<*>>()
+                for (w in 0 until 4) workers.add(pool.submit {
+                    while (my == token) {
+                        val t = queue.poll() ?: break
+                        var ok = false
+                        // Thử lại tối đa 4 lần, nghỉ dần (máy chủ hay trả 429 "gọi quá nhanh" khi quét nhiều trang)
+                        for (attempt in 0 until 4) {
                             try {
-                                val r = Api.filmsSync(paths[i], pg)
-                                synchronized(set) { for (f in r.films) set.add(f.slug) }
+                                val r = Api.filmsCached(ps[t[0]], t[1])
+                                for (f in r.films) sets[t[0]].add(f.slug)
+                                if (t[0] == primary) primPages[t[1] - 1] = r.films
+                                ok = true
+                                break
                             } catch (e: Exception) {
+                                try { Thread.sleep(600L * (attempt + 1)) } catch (ie: InterruptedException) { break }
                             }
                         }
+                        if (!ok) failed.incrementAndGet()
+                        done.incrementAndGet()
                     }
-                    th.start()
-                    threads.add(th)
-                }
-                for (t in threads) t.join()
-                Api.post {
-                    if (my != token) return@post
-                    loading = false
-                    path = paths[primary]
-                    matcher = { f -> sets.all { s -> synchronized(s) { s.contains(f.slug) } } }
-                    prepared = true
-                    if (truncated) {
-                        android.widget.Toast.makeText(this, "Bộ lọc kết hợp quét tối đa $SCAN_PAGES trang mỗi tiêu chí nên có thể thiếu vài phim cũ", android.widget.Toast.LENGTH_LONG).show()
+                })
+
+                fun compute(isFinal: Boolean): List<Film> {
+                    val out = ArrayList<Film>()
+                    val seen = HashSet<String>()
+                    for (pg in primPages) {
+                        if (pg == null) { if (isFinal) continue else break } // đang quét: chỉ lấy phần đã liền mạch
+                        for (f in pg) {
+                            if (lf != null && !f.language.contains(lf, ignoreCase = true)) continue
+                            var all = true
+                            for (s in sets) if (!s.contains(f.slug)) { all = false; break }
+                            if (all && seen.add(f.slug)) out.add(f)
+                        }
                     }
-                    loadNext()
+                    return out
                 }
+
+                fun push(isFinal: Boolean) {
+                    val list = compute(isFinal)
+                    val d = done.get()
+                    Api.post {
+                        if (my != token) return@post
+                        grid.films.clear()
+                        grid.films.addAll(list)
+                        grid.notifyChanged()
+                        if (isFinal) {
+                            loading = false
+                            grid.setRefreshing(false)
+                            grid.showStatus(if (list.isEmpty()) emptyText else null)
+                            val sizes = (0 until n).joinToString("+") { sets[it].size.toString() }
+                            android.widget.Toast.makeText(
+                                this,
+                                "Quét xong: ${list.size} phim khớp • ${done.get() - failed.get()}/$totalPages trang" +
+                                    (if (failed.get() > 0) " (lỗi ${failed.get()} trang, kéo xuống để quét lại)" else "") +
+                                    (if (truncated) " • danh sách quá dài, có thể thiếu" else "") +
+                                    "\nSố phim từng tiêu chí: $sizes",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        } else if (list.isEmpty()) {
+                            grid.showStatus("Đang quét bộ lọc… $d/$totalPages trang")
+                        } else {
+                            grid.showStatus(null)
+                        }
+                    }
+                }
+
+                // 3) Cập nhật kết quả mỗi ~0,8 giây trong lúc quét
+                while (my == token) {
+                    var finished = true
+                    for (w in workers) if (!w.isDone) { finished = false; break }
+                    if (finished) break
+                    Thread.sleep(800)
+                    if (my == token) push(false)
+                }
+                for (w in workers) w.get()
+                if (my == token) push(true)
             } catch (e: Exception) {
                 Api.post {
                     if (my != token) return@post
@@ -138,11 +209,14 @@ class ListActivity : AppCompatActivity() {
                     grid.setRefreshing(false)
                     grid.showStatus((e.message ?: "Lỗi tải dữ liệu") + "\nKéo xuống để thử lại")
                 }
+            } finally {
+                pool.shutdownNow()
             }
-        }
+        }.start()
     }
 
     private fun loadNext(hops: Int = 0) {
+        if (paths.size > 1) return // chế độ nhiều tiêu chí do startScan lo
         if (loading || page >= totalPages) return
         loading = true
         val my = token
@@ -168,7 +242,7 @@ class ListActivity : AppCompatActivity() {
             for (f in items) if (have.add(f.slug)) grid.films.add(f)
             grid.notifyChanged()
             val filtering = lf != null || mt != null
-            if (items.isEmpty() && filtering && page < totalPages && hops < 12) {
+            if (items.isEmpty() && filtering && page < totalPages && hops < 40) {
                 // Trang này không có phim khớp bộ lọc: tự lấy trang kế để màn hình không bị trống
                 loadNext(hops + 1)
             } else if (grid.films.isEmpty()) {

@@ -79,9 +79,10 @@ object EpisodePlayer {
         film?.let { Settings.markWatched(it, ep.slug) }
         val my = ++token
         val title = (film?.name ?: "") + " - " + ep.name
+        val filmSlug = film?.slug ?: ""
 
         if (ep.m3u8.isNotBlank()) {
-            launchStream(host, ep.m3u8, originOf(ep.embed.ifBlank { ep.m3u8 }), title, true, null, closeAfter)
+            launchStream(host, ep.m3u8, originOf(ep.embed.ifBlank { ep.m3u8 }), title, true, null, closeAfter, filmSlug, ep.slug, ep.name)
             return
         }
         if (ep.embed.isBlank()) {
@@ -91,7 +92,7 @@ object EpisodePlayer {
         EmbedResolver.resolve(ep.embed) { m3u8 ->
             if (my != token || host.isFinishing) return@resolve
             if (m3u8 != null) {
-                launchStream(host, m3u8, originOf(ep.embed), title, true, ep.embed, closeAfter)
+                launchStream(host, m3u8, originOf(ep.embed), title, true, ep.embed, closeAfter, filmSlug, ep.slug, ep.name)
             } else {
                 launchWeb(host, ep.embed, title, closeAfter)
             }
@@ -100,7 +101,8 @@ object EpisodePlayer {
 
     fun launchStream(
         host: Activity, url: String, referer: String?, title: String,
-        series: Boolean, webFallback: String?, closeAfter: Activity?
+        series: Boolean, webFallback: String?, closeAfter: Activity?,
+        filmSlug: String = "", epSlug: String = "", epName: String = ""
     ) {
         val i = Intent(host, PlayerActivity::class.java)
         i.putExtra("url", url)
@@ -108,6 +110,9 @@ object EpisodePlayer {
         i.putExtra("title", title)
         i.putExtra("series", series)
         i.putExtra("fallback", webFallback)
+        i.putExtra("filmSlug", filmSlug)
+        i.putExtra("epSlug", epSlug)
+        i.putExtra("epName", epName)
         host.startActivity(i)
         closeAfter?.finish()
     }

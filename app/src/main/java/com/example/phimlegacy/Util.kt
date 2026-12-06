@@ -95,3 +95,63 @@ fun JSONObject.str(key: String): String {
 abstract class TabPage(ctx: Context) : FrameLayout(ctx) {
     open fun onShow() {}
 }
+
+/** Bố cục tự xuống dòng cho các chip */
+class FlowLayout(ctx: Context) : ViewGroup(ctx) {
+    private val gap = ctx.dp(8)
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val maxW = View.MeasureSpec.getSize(widthMeasureSpec)
+        var x = 0
+        var y = 0
+        var rowH = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c.visibility == View.GONE) continue
+            c.measure(View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST), View.MeasureSpec.UNSPECIFIED)
+            if (x > 0 && x + c.measuredWidth > maxW) {
+                x = 0
+                y += rowH + gap
+                rowH = 0
+            }
+            x += c.measuredWidth + gap
+            rowH = Math.max(rowH, c.measuredHeight)
+        }
+        setMeasuredDimension(maxW, y + rowH)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val maxW = r - l
+        var x = 0
+        var y = 0
+        var rowH = 0
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c.visibility == View.GONE) continue
+            if (x > 0 && x + c.measuredWidth > maxW) {
+                x = 0
+                y += rowH + gap
+                rowH = 0
+            }
+            c.layout(x, y, x + c.measuredWidth, y + c.measuredHeight)
+            x += c.measuredWidth + gap
+            rowH = Math.max(rowH, c.measuredHeight)
+        }
+    }
+}
+
+fun circle(color: Int): GradientDrawable {
+    val g = GradientDrawable()
+    g.shape = GradientDrawable.OVAL
+    g.setColor(color)
+    return g
+}
+
+/** 125000 ms -> "2:05", 3725000 -> "1:02:05" */
+fun fmtTime(ms: Long): String {
+    val s = ms / 1000
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val sec = s % 60
+    return if (h > 0) String.format("%d:%02d:%02d", h, m, sec) else String.format("%d:%02d", m, sec)
+}

@@ -4,9 +4,7 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -25,7 +23,6 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -180,7 +177,6 @@ class WebPlayerActivity : AppCompatActivity() {
         t.ellipsize = android.text.TextUtils.TruncateAt.END
         bar.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
         bar.addView(barButton("Hosts") { showHosts() })
-        bar.addView(barButton("Mở trình duyệt") { openBrowser() })
         if (EpisodePlayer.hasNext()) bar.addView(barButton("Tập tiếp ›") { goNext() })
         root.addView(bar, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP))
 
@@ -216,15 +212,6 @@ class WebPlayerActivity : AppCompatActivity() {
             .setMessage(text)
             .setPositiveButton("OK", null)
             .show()
-    }
-
-    private fun openBrowser() {
-        if (embedUrl.isEmpty()) return
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(embedUrl)))
-        } catch (e: Exception) {
-            Toast.makeText(this, "Không mở được trình duyệt", Toast.LENGTH_SHORT).show()
-        }
     }
 
     private fun hideCustom() {

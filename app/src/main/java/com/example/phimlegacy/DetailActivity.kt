@@ -25,6 +25,7 @@ class DetailActivity : AppCompatActivity() {
     private lateinit var metaView: TextView
     private lateinit var descView: TextView
     private lateinit var favBtn: TextView
+    private lateinit var resumeBtn: TextView
     private lateinit var serverRow: LinearLayout
     private lateinit var serverScroll: HorizontalScrollView
     private lateinit var epLabel: TextView
@@ -83,6 +84,15 @@ class DetailActivity : AppCompatActivity() {
         val fl = LinearLayout.LayoutParams(MATCH, WRAP)
         fl.topMargin = dp(14)
         content.addView(favBtn, fl)
+
+        resumeBtn = label("", 14f, Colors.TEXT, true)
+        resumeBtn.gravity = Gravity.CENTER
+        resumeBtn.setPadding(dp(16), dp(10), dp(16), dp(10))
+        resumeBtn.background = roundRect(Colors.SURFACE2, dp(12).toFloat(), Colors.ACCENT, dp(1))
+        resumeBtn.visibility = View.GONE
+        val rl = LinearLayout.LayoutParams(MATCH, WRAP)
+        rl.topMargin = dp(8)
+        content.addView(resumeBtn, rl)
 
         descView = label("", 13.5f, Colors.TEXT)
         descView.setLineSpacing(0f, 1.15f)
@@ -198,6 +208,7 @@ class DetailActivity : AppCompatActivity() {
         val eps = d.servers.getOrNull(serverIndex)?.episodes ?: emptyList()
         if (eps.isEmpty()) {
             epLabel.visibility = View.GONE
+            resumeBtn.visibility = View.GONE
             status.text = "Không có link phát"
             status.setOnClickListener(null)
             status.visibility = View.VISIBLE
@@ -209,19 +220,56 @@ class DetailActivity : AppCompatActivity() {
         grid.columnCount = if (landscape) 8 else 4
         eps.forEachIndexed { i, ep ->
             val watched = Settings.isWatched(d.film.slug, ep.slug)
+            val pr = Settings.getProgress(d.film.slug, ep.slug)
+            val partial = pr != null && pr.pos > 0
+            val cell = LinearLayout(this)
+            cell.orientation = LinearLayout.VERTICAL
+            cell.gravity = Gravity.CENTER_HORIZONTAL
+            cell.background = roundRect(if (watched) Colors.SURFACE else Colors.SURFACE2, dp(10).toFloat(),
+                if (watched) Colors.ACCENT else 0, if (watched) dp(1) else 0)
+            cell.setPadding(dp(4), dp(9), dp(4), dp(7))
             val t = label(ep.name, 13f, if (watched) Colors.ACCENT else Colors.TEXT, watched)
             t.gravity = Gravity.CENTER
             t.maxLines = 1
-            t.background = roundRect(if (watched) Colors.SURFACE else Colors.SURFACE2, dp(10).toFloat(),
-                if (watched) Colors.ACCENT else 0, if (watched) dp(1) else 0)
-            t.setPadding(dp(4), dp(11), dp(4), dp(11))
+            cell.addView(t, LinearLayout.LayoutParams(MATCH, WRAP))
+            if (partial) {
+                val time = label(fmtTime(pr!!.pos), 10f, Colors.SUB)
+                time.gravity = Gravity.CENTER
+                cell.addView(time, LinearLayout.LayoutParams(MATCH, WRAP))
+                // Thanh tiến trình mảnh: phần đã xem / phần còn lại
+                val bar = LinearLayout(this)
+                bar.orientation = LinearLayout.HORIZONTAL
+                bar.setBackgroundColor(0x33FFFFFF)
+                val done = View(this)
+                done.setBackgroundColor(Colors.ACCENT)
+                val f = pr.fraction.coerceIn(0.02f, 1f)
+                bar.addView(done, LinearLayout.LayoutParams(0, MATCH, f))
+                bar.addView(View(this), LinearLayout.LayoutParams(0, MATCH, 1f - f))
+                val bl = LinearLayout.LayoutParams(MATCH, dp(3))
+                bl.topMargin = dp(4)
+                bl.leftMargin = dp(6)
+                bl.rightMargin = dp(6)
+                cell.addView(bar, bl)
+            }
             val lp = GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f))
             lp.width = 0
             lp.setMargins(dp(3), dp(3), dp(3), dp(3))
-            t.setOnClickListener {
+            cell.setOnClickListener {
                 EpisodePlayer.start(this, d.film, eps, i)
             }
-            grid.addView(t, lp)
+            grid.addView(cell, lp)
+        }
+
+        // Nút "Tiếp tục xem" cho tập xem gần nhất
+        val last = Settings.lastProgress(d.film.slug)
+        val lastIdx = if (last == null) -1 else eps.indexOfFirst { it.slug == last.epSlug }
+        if (last != null && lastIdx >= 0 && last.pos > 0) {
+            resumeBtn.text = "▶ Tiếp tục: " + eps[lastIdx].name + " • " + fmtTime(last.pos) + " / " + fmtTime(last.dur)
+            resumeBtn.setTextColor(Colors.ACCENT)
+            resumeBtn.setOnClickListener { EpisodePlayer.start(this, d.film, eps, lastIdx) }
+            resumeBtn.visibility = View.VISIBLE
+        } else {
+            resumeBtn.visibility = View.GONE
         }
     }
 }

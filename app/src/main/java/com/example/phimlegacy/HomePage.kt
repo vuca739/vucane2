@@ -10,6 +10,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -35,6 +36,17 @@ class HomePage(ctx: Context) : TabPage(ctx) {
         "Ấn Độ" to "an-do", "Hồng Kông" to "hong-kong", "Đài Loan" to "dai-loan"
     )
     private val languages = listOf("Vietsub" to "vietsub", "Thuyết minh" to "thuyet-minh", "Lồng tiếng" to "long-tieng")
+    private val years: List<Pair<String, String>> = run {
+        val now = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        (now downTo 2000).map { it.toString() to it.toString() }
+    }
+
+    // Trạng thái bộ lọc kết hợp (giữ lại giữa các lần mở hộp thoại)
+    private val selGenres = LinkedHashSet<String>()
+    private var selCountry: String? = null
+    private var selYear: String? = null
+    private var selLang: String? = null
+    private lateinit var searchBox: EditText
 
     private val rows = listOf(
         Row("Mới cập nhật", "films/phim-moi-cap-nhat"),
@@ -57,6 +69,7 @@ class HomePage(ctx: Context) : TabPage(ctx) {
 
         // Ô tìm kiếm
         val search = EditText(ctx)
+        searchBox = search
         search.hint = "Tìm phim"
         search.setHintTextColor(Colors.SUB)
         search.setTextColor(Colors.TEXT)
@@ -70,7 +83,8 @@ class HomePage(ctx: Context) : TabPage(ctx) {
                 val kw = v.text.toString().trim()
                 if (kw.isNotEmpty()) {
                     hideKeyboard(v)
-                    ListActivity.start(ctx, "Tìm: $kw", "films/search?keyword=" + URLEncoder.encode(kw, "UTF-8"), "Không tìm thấy phim", null)
+                    if (hasFilters()) runFilter() // đang chọn bộ lọc thì gộp luôn với từ khoá
+                    else ListActivity.start(ctx, "Tìm: $kw", "films/search?keyword=" + URLEncoder.encode(kw, "UTF-8"), "Không tìm thấy phim", null)
                 }
                 true
             } else false
@@ -83,8 +97,17 @@ class HomePage(ctx: Context) : TabPage(ctx) {
         val chips = LinearLayout(ctx)
         chips.orientation = LinearLayout.HORIZONTAL
         chips.setPadding(ctx.dp(12), 0, ctx.dp(12), ctx.dp(6))
+        val filterBtn = ctx.label("⚙ Bộ lọc", 13f, Colors.BG, true)
+        filterBtn.background = roundRect(Colors.ACCENT, ctx.dp(16).toFloat())
+        filterBtn.setPadding(ctx.dp(14), ctx.dp(7), ctx.dp(14), ctx.dp(7))
+        val fbl = LinearLayout.LayoutParams(WRAP, WRAP)
+        fbl.rightMargin = ctx.dp(8)
+        filterBtn.layoutParams = fbl
+        filterBtn.setOnClickListener { showFilterDialog() }
+        chips.addView(filterBtn)
         chips.addView(chip(ctx, "Thể loại") { pick("Thể loại", genres) { n, s -> ListActivity.start(ctx, n, "films/the-loai/$s", "Chưa có phim nào", null) } })
         chips.addView(chip(ctx, "Quốc gia") { pick("Quốc gia", countries) { n, s -> ListActivity.start(ctx, n, "films/quoc-gia/$s", "Chưa có phim nào", null) } })
+        chips.addView(chip(ctx, "Năm") { pick("Năm phát hành", years) { n, y -> ListActivity.start(ctx, "Năm $n", "films/nam-phat-hanh/$y", "Chưa có phim nào", null) } })
         chips.addView(chip(ctx, "Ngôn ngữ") { pick("Ngôn ngữ", languages) { n, _ -> ListActivity.start(ctx, n, "films/phim-moi-cap-nhat", "Chưa có phim nào", n) } })
         val hs = HorizontalScrollView(ctx)
         hs.isHorizontalScrollBarEnabled = false
@@ -120,6 +143,101 @@ class HomePage(ctx: Context) : TabPage(ctx) {
         t.layoutParams = lp
         t.setOnClickListener { onClick() }
         return t
+    }
+
+    private fun hasFilters(): Boolean =
+        selGenres.isNotEmpty() || selCountry != null || selYear != null || selLang != null
+
+    /** Gom mọi tiêu chí đã chọn (+ từ khoá ở ô tìm kiếm) thành một lần lọc kết hợp */
+    private fun runFilter() {
+        val ctx = context
+        val kw = searchBox.text.toString().trim()
+        val paths = ArrayList<String>()
+        val names = ArrayList<String>()
+        if (kw.isNotEmpty()) {
+            paths.add("films/search?keyword=" + URLEncoder.encode(kw, "UTF-8"))
+            names.add("\"$kw\"")
+        }
+        for (g in selGenres) {
+            paths.add("films/the-loai/$g")
+            names.add(genres.first { it.second == g }.first)
+        }
+        selCountry?.let { c -> paths.add("films/quoc-gia/$c"); names.add(countries.first { it.second == c }.first) }
+        selYear?.let { y -> paths.add("films/nam-phat-hanh/$y"); names.add(y) }
+        val lang = selLang?.let { l -> languages.first { it.second == l }.first }
+        if (lang != null) names.add(lang)
+        val title = names.joinToString(" • ").ifEmpty { "Bộ lọc" }
+        when {
+            paths.isEmpty() -> ListActivity.start(ctx, title, "films/phim-moi-cap-nhat", "Chưa có phim nào", lang)
+            paths.size == 1 -> ListActivity.start(ctx, title, paths[0], "Không có phim nào khớp", lang)
+            else -> ListActivity.startMulti(ctx, title, paths, lang)
+        }
+    }
+
+    private fun showFilterDialog() {
+        val c = context
+        val col = LinearLayout(c)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(c.dp(16), c.dp(12), c.dp(16), c.dp(4))
+
+        fun section(title: String, hint: String): FlowLayout {
+            val head = c.label(title, 13f, Colors.ACCENT, true)
+            head.setPadding(0, c.dp(12), 0, c.dp(2))
+            col.addView(head)
+            if (hint.isNotEmpty()) col.addView(c.label(hint, 11f, Colors.SUB))
+            val flow = FlowLayout(c)
+            val lp = LinearLayout.LayoutParams(MATCH, WRAP)
+            lp.topMargin = c.dp(6)
+            col.addView(flow, lp)
+            return flow
+        }
+
+        fun styleChip(t: TextView, on: Boolean) {
+            t.background = if (on) roundRect(Colors.ACCENT, c.dp(14).toFloat()) else roundRect(Colors.SURFACE2, c.dp(14).toFloat())
+            t.setTextColor(if (on) Colors.BG else Colors.TEXT)
+        }
+
+        // Một nhóm chip: multi = chọn nhiều, ngược lại bấm lại để bỏ chọn
+        fun group(flow: FlowLayout, items: List<Pair<String, String>>, multi: Boolean,
+                  isOn: (String) -> Boolean, toggle: (String) -> Unit) {
+            val views = ArrayList<Pair<String, TextView>>()
+            for ((name, slug) in items) {
+                val t = c.label(name, 13f, Colors.TEXT)
+                t.setPadding(c.dp(12), c.dp(6), c.dp(12), c.dp(6))
+                styleChip(t, isOn(slug))
+                t.setOnClickListener {
+                    toggle(slug)
+                    for ((sl, v) in views) styleChip(v, isOn(sl))
+                }
+                views.add(slug to t)
+                flow.addView(t)
+            }
+        }
+
+        group(section("Thể loại", "Chọn nhiều thể loại: phim phải có tất cả"), genres, true,
+            { selGenres.contains(it) }, { if (!selGenres.remove(it)) selGenres.add(it) })
+        group(section("Quốc gia", ""), countries, false,
+            { selCountry == it }, { selCountry = if (selCountry == it) null else it })
+        group(section("Năm phát hành", ""), years, false,
+            { selYear == it }, { selYear = if (selYear == it) null else it })
+        group(section("Ngôn ngữ", ""), languages, false,
+            { selLang == it }, { selLang = if (selLang == it) null else it })
+        col.addView(c.label("Từ khoá ở ô tìm kiếm phía trên (nếu có) cũng được gộp vào bộ lọc.", 11f, Colors.SUB).also {
+            it.setPadding(0, c.dp(14), 0, c.dp(8))
+        })
+
+        val sv = ScrollView(c)
+        sv.setBackgroundColor(Colors.SURFACE)
+        sv.addView(col, MATCH, WRAP)
+        AlertDialog.Builder(c)
+            .setTitle("Bộ lọc kết hợp")
+            .setView(sv)
+            .setPositiveButton("Lọc") { _, _ -> runFilter() }
+            .setNeutralButton("Xóa lọc") { _, _ ->
+                selGenres.clear(); selCountry = null; selYear = null; selLang = null
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
     }
 
     private fun pick(title: String, items: List<Pair<String, String>>, onPick: (String, String) -> Unit) {

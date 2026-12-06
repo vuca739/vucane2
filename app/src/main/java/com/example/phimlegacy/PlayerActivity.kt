@@ -29,6 +29,27 @@ class PlayerActivity : AppCompatActivity() {
     private var series = false
     private var fallback: String? = null
     private var title = ""
+    private var filmSlug = ""
+    private var epSlug = ""
+    private var epName = ""
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val saver = object : Runnable {
+        override fun run() {
+            saveProgress()
+            handler.postDelayed(this, 5000)
+        }
+    }
+
+    /** Lưu vị trí đang xem. Xem gần hết (>=95%) thì coi như xong và đặt lại về 0 */
+    private fun saveProgress() {
+        val p = player ?: return
+        if (filmSlug.isEmpty() || epSlug.isEmpty()) return
+        val dur = p.duration
+        if (dur <= 0 || p.isCurrentMediaItemLive) return
+        val pos = p.currentPosition
+        val finished = pos >= dur * 0.95
+        Settings.saveProgress(filmSlug, epSlug, epName, if (finished) 0L else pos, dur)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,6 +62,9 @@ class PlayerActivity : AppCompatActivity() {
         title = intent.getStringExtra("title") ?: ""
         series = intent.getBooleanExtra("series", false)
         fallback = intent.getStringExtra("fallback")
+        filmSlug = intent.getStringExtra("filmSlug") ?: ""
+        epSlug = intent.getStringExtra("epSlug") ?: ""
+        epName = intent.getStringExtra("epName") ?: ""
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val ctl = WindowCompat.getInsetsController(window, window.decorView)
@@ -88,8 +112,12 @@ class PlayerActivity : AppCompatActivity() {
         pv.player = p
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED && series && EpisodePlayer.hasNext()) {
-                    EpisodePlayer.next(this@PlayerActivity)
+                if (playbackState == Player.STATE_ENDED) {
+                    if (filmSlug.isNotEmpty() && epSlug.isNotEmpty()) {
+                        val d = p.duration
+                        if (d > 0) Settings.saveProgress(filmSlug, epSlug, epName, 0L, d)
+                    }
+                    if (series && EpisodePlayer.hasNext()) EpisodePlayer.next(this@PlayerActivity)
                 }
             }
 
@@ -103,16 +131,26 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
         p.setMediaItem(MediaItem.fromUri(url))
+        // Tiếp tục từ chỗ đang xem dở (bỏ qua nếu mới xem dưới 10 giây)
+        val saved = if (filmSlug.isNotEmpty()) Settings.getProgress(filmSlug, epSlug) else null
+        if (saved != null && saved.pos > 10_000 && saved.dur > 0 && saved.pos < saved.dur * 0.95) {
+            p.seekTo(saved.pos)
+            Toast.makeText(this, "Tiếp tục từ " + fmtTime(saved.pos), Toast.LENGTH_SHORT).show()
+        }
         p.prepare()
         p.playWhenReady = true
+        handler.postDelayed(saver, 5000)
     }
 
     override fun onStop() {
         super.onStop()
+        saveProgress()
         player?.pause()
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        saveProgress()
         player?.release()
         player = null
         super.onDestroy()

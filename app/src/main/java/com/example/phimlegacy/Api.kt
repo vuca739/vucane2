@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.MalformedURLException
 import java.net.URL
+import java.net.URI
 import java.util.concurrent.Executors
 
 class ApiException(msg: String) : Exception(msg)
@@ -56,6 +57,67 @@ object Api {
         }
     }
 
+    /** Đọc tối đa [limit] byte đầu của url (có tự theo redirect kể cả http<->https). Trả (mã HTTP, nội dung) */
+    private fun peek(url: String, limit: Int, depth: Int = 0): Pair<Int, String> {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 7000
+            conn.readTimeout = 7000
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("User-Agent", UA)
+            conn.setRequestProperty("Range", "bytes=0-${limit - 1}")
+            conn.setRequestProperty("Accept", "*/*")
+            val code = conn.responseCode
+            if (code in 300..399 && depth < 5) {
+                val loc = conn.getHeaderField("Location") ?: return Pair(code, "")
+                return peek(URI(url).resolve(loc).toString(), limit, depth + 1)
+            }
+            if (code !in 200..299) return Pair(code, "")
+            val buf = ByteArray(limit)
+            var n = 0
+            conn.inputStream.use { ins ->
+                while (n < limit) {
+                    val r = ins.read(buf, n, limit - n)
+                    if (r < 0) break
+                    n += r
+                }
+            }
+            return Pair(code, String(buf, 0, n, Charsets.ISO_8859_1))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Kiểm tra nhanh một kênh có xem được không (chạy trên luồng nền, ném lỗi = không xem được).
+     * - Playlist HLS: phải bắt đầu bằng #EXTM3U; nếu là master playlist thì thử thêm 1 bản con.
+     * - Luồng khác (ts/mp4/...): server trả 2xx và có dữ liệu.
+     */
+    fun probeChannel(url: String): Boolean {
+        return try {
+            val (_, body) = peek(url, 4096)
+            if (body.isEmpty()) return false
+            if (body.trimStart().startsWith("#EXTM3U")) {
+                if (body.contains("#EXT-X-STREAM-INF")) {
+                    val lines = body.lines().map { it.trim() }
+                    val i = lines.indexOfFirst { it.startsWith("#EXT-X-STREAM-INF") }
+                    val sub = lines.drop(i + 1).firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                    if (sub != null) {
+                        val subUrl = URI(url).resolve(sub).toString()
+                        val (_, b2) = peek(subUrl, 2048)
+                        return b2.trimStart().startsWith("#EXTM3U")
+                    }
+                }
+                true
+            } else {
+                // Trang HTML báo lỗi/đăng nhập không phải luồng video
+                !(body.trimStart().startsWith("<") || body.contains("<html", true))
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     private fun getJson(path: String): JSONObject {
         val base = Settings.apiBase.trimEnd('/')
         val url = base + "/" + path.trimStart('/')
@@ -90,25 +152,31 @@ object Api {
         )
     }
 
+    /** Đọc đồng bộ một trang danh sách phim (gọi trên luồng nền). Ném ApiException khi lỗi. */
+    fun filmsSync(path: String, page: Int): PageResult {
+        val sep = if (path.contains("?")) "&" else "?"
+        val j = getJson("$path${sep}page=$page")
+        val arr: JSONArray = j.optJSONArray("items")
+            ?: j.optJSONObject("data")?.optJSONArray("items")
+            ?: j.optJSONArray("data")
+            ?: JSONArray()
+        val list = ArrayList<Film>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val f = parseFilm(o)
+            if (f.slug.isNotEmpty()) list.add(f)
+        }
+        val pg = j.optJSONObject("paginate") ?: j.optJSONObject("pagination")
+        val total = pg?.optInt("total_page", 1) ?: 1
+        return PageResult(list, if (total < 1) 1 else total)
+    }
+
     /** Danh sách phim theo path (đã có thể kèm ?keyword=...), phân trang */
     fun films(path: String, page: Int, cb: (PageResult?, String?) -> Unit) {
         background {
             try {
-                val sep = if (path.contains("?")) "&" else "?"
-                val j = getJson("$path${sep}page=$page")
-                val arr: JSONArray = j.optJSONArray("items")
-                    ?: j.optJSONObject("data")?.optJSONArray("items")
-                    ?: j.optJSONArray("data")
-                    ?: JSONArray()
-                val list = ArrayList<Film>()
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val f = parseFilm(o)
-                    if (f.slug.isNotEmpty()) list.add(f)
-                }
-                val pg = j.optJSONObject("paginate") ?: j.optJSONObject("pagination")
-                val total = pg?.optInt("total_page", 1) ?: 1
-                post { cb(PageResult(list, if (total < 1) 1 else total), null) }
+                val r = filmsSync(path, page)
+                post { cb(r, null) }
             } catch (e: ApiException) {
                 val m = e.message
                 post { cb(null, m) }

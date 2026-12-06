@@ -9,6 +9,7 @@ import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.widget.SwitchCompat
 
@@ -135,8 +136,8 @@ class SettingsPage(ctx: Context) : TabPage(ctx) {
             { Settings.apiBase }, { Settings.apiBase = it }
         )
         m3uSection = LinkSection(
-            ctx, "Truyền hình (link M3U)", "https://…/playlist.m3u",
-            "Dán link danh sách phát M3U/M3U8 của bạn. Kéo xuống ở tab Truyền hình để tải lại.",
+            ctx, "Truyền hình (link M3U)", Settings.DEFAULT_M3U,
+            "Mặc định: " + Settings.DEFAULT_M3U + "\nDán link M3U/M3U8 khác để đổi (để trống = dùng mặc định). Kéo xuống ở tab Truyền hình để tải lại.",
             { Settings.m3uUrl }, { Settings.m3uUrl = it }
         )
         col.addView(spaced(ctx, apiSection, 22))
@@ -169,6 +170,39 @@ class SettingsPage(ctx: Context) : TabPage(ctx) {
         foot.setPadding(ctx.dp(4), ctx.dp(6), ctx.dp(4), 0)
         img.addView(foot)
         col.addView(spaced(ctx, img, 22))
+
+        // Dữ liệu cá nhân: nhập/xuất log
+        val data = LinearLayout(ctx)
+        data.orientation = LinearLayout.VERTICAL
+        data.addView(ctx.label("Dữ liệu cá nhân", 13f, Colors.SUB, true))
+        val btns = LinearLayout(ctx)
+        btns.orientation = LinearLayout.HORIZONTAL
+        fun btn(text: String, filled: Boolean, onClick: () -> Unit): TextView {
+            val t = ctx.label(text, 14f, if (filled) Colors.BG else Colors.TEXT, true)
+            t.gravity = Gravity.CENTER
+            t.setPadding(0, ctx.dp(12), 0, ctx.dp(12))
+            t.background = if (filled) roundRect(Colors.ACCENT, ctx.dp(10).toFloat())
+            else roundRect(Colors.SURFACE2, ctx.dp(10).toFloat())
+            t.setOnClickListener { onClick() }
+            return t
+        }
+        val l1 = LinearLayout.LayoutParams(0, WRAP, 1f)
+        l1.rightMargin = ctx.dp(6)
+        val l2 = LinearLayout.LayoutParams(0, WRAP, 1f)
+        l2.leftMargin = ctx.dp(6)
+        btns.addView(btn("Xuất log", true) { (ctx as? MainActivity)?.exportLog() }, l1)
+        btns.addView(btn("Nhập log", false) { (ctx as? MainActivity)?.importLog() }, l2)
+        val bl = LinearLayout.LayoutParams(MATCH, WRAP)
+        bl.topMargin = ctx.dp(6)
+        data.addView(btns, bl)
+        val dfoot = ctx.label(
+            "Log gồm danh sách theo dõi, lịch sử đã xem và vị trí đang xem dở của từng tập (file .json). " +
+                "Dùng để sao lưu hoặc chuyển sang máy khác; khi nhập có thể chọn gộp hoặc ghi đè.",
+            12f, Colors.SUB
+        )
+        dfoot.setPadding(ctx.dp(4), ctx.dp(6), ctx.dp(4), 0)
+        data.addView(dfoot)
+        col.addView(spaced(ctx, data, 22))
     }
 
     private fun spaced(ctx: Context, v: View, topDp: Int): View {

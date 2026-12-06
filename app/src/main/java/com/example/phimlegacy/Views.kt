@@ -46,6 +46,8 @@ class PosterCell(ctx: Context) : LinearLayout(ctx) {
 
         watched.background = roundRect(0xB3000000.toInt(), ctx.dp(6).toFloat())
         watched.setPadding(ctx.dp(6), ctx.dp(2), ctx.dp(6), ctx.dp(2))
+        watched.maxLines = 1
+        watched.ellipsize = android.text.TextUtils.TruncateAt.END
         val wl = FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.START)
         wl.setMargins(ctx.dp(5), 0, 0, ctx.dp(5))
         frame.addView(watched, wl)
@@ -62,7 +64,16 @@ class PosterCell(ctx: Context) : LinearLayout(ctx) {
         val b = if (f.current.isNotEmpty()) f.current else f.quality
         badge.text = b
         badge.visibility = if (b.isEmpty()) View.GONE else View.VISIBLE
-        watched.visibility = if (Settings.hasWatched(f.slug)) View.VISIBLE else View.GONE
+        if (Settings.hasWatched(f.slug)) {
+            // Hiện tập + thời điểm xem dở nếu có, ví dụ "Tập 3 • 12:30"
+            val lp = Settings.lastProgress(f.slug)
+            watched.text = if (lp != null && lp.pos > 0) {
+                (if (lp.epName.isNotEmpty()) lp.epName + " • " else "") + fmtTime(lp.pos)
+            } else "Đã xem"
+            watched.visibility = View.VISIBLE
+        } else {
+            watched.visibility = View.GONE
+        }
         ImageLoader.load(f.thumb, img)
     }
 }

@@ -3,9 +3,11 @@ package com.example.phimlegacy
 import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
+import org.json.JSONObject
 
 object Settings {
     const val DEFAULT_API = "https://phim.nguonc.com/api"
+    const val DEFAULT_M3U = "https://raw.githubusercontent.com/khanh71/All-In-One-IPTV/main/http-iptv.m3u"
 
     private lateinit var sp: SharedPreferences
 
@@ -23,7 +25,10 @@ object Settings {
         }
 
     var m3uUrl: String
-        get() = sp.getString("m3u", "")?.trim().orEmpty()
+        get() {
+            val v = sp.getString("m3u", "")?.trim().orEmpty()
+            return if (v.isEmpty()) DEFAULT_M3U else v
+        }
         set(value) {
             sp.edit().putString("m3u", value.trim()).apply()
         }
@@ -92,4 +97,149 @@ object Settings {
     }
 
     fun history(): List<Film> = loadFilms("history")
+
+    // ---------- Tiến trình xem (vị trí đang xem dở của từng tập) ----------
+
+    /** pos/dur tính bằng mili giây; ts = thời điểm cập nhật; name = tên tập */
+    data class Progress(val pos: Long, val dur: Long, val ts: Long, val epSlug: String, val epName: String) {
+        val fraction: Float get() = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f
+    }
+
+    private var progressCache: JSONObject? = null
+
+    private fun progressJson(): JSONObject {
+        progressCache?.let { return it }
+        val o = try {
+            JSONObject(sp.getString("progress", "{}") ?: "{}")
+        } catch (e: Exception) {
+            JSONObject()
+        }
+        progressCache = o
+        return o
+    }
+
+    private fun saveProgressJson() {
+        val o = progressJson()
+        // Giữ tối đa 1500 mục mới nhất
+        if (o.length() > 1500) {
+            val keys = ArrayList<String>()
+            val it = o.keys()
+            while (it.hasNext()) keys.add(it.next())
+            keys.sortBy { o.optJSONObject(it)?.optLong("t") ?: 0L }
+            for (k in keys.take(o.length() - 1500)) o.remove(k)
+        }
+        sp.edit().putString("progress", o.toString()).apply()
+    }
+
+    private fun parseProgress(key: String, j: JSONObject?): Progress? {
+        if (j == null) return null
+        val ep = key.substringAfter('|', "")
+        return Progress(j.optLong("p"), j.optLong("d"), j.optLong("t"), ep, j.optString("n"))
+    }
+
+    fun getProgress(filmSlug: String, epSlug: String): Progress? {
+        val k = "$filmSlug|$epSlug"
+        return parseProgress(k, progressJson().optJSONObject(k))
+    }
+
+    /** Tập xem gần nhất của một phim */
+    fun lastProgress(filmSlug: String): Progress? {
+        val o = progressJson()
+        val prefix = "$filmSlug|"
+        var best: Progress? = null
+        val it = o.keys()
+        while (it.hasNext()) {
+            val k = it.next()
+            if (!k.startsWith(prefix)) continue
+            val p = parseProgress(k, o.optJSONObject(k)) ?: continue
+            if (best == null || p.ts > best.ts) best = p
+        }
+        return best
+    }
+
+    fun saveProgress(filmSlug: String, epSlug: String, epName: String, pos: Long, dur: Long) {
+        if (filmSlug.isEmpty() || epSlug.isEmpty() || dur <= 0) return
+        val j = JSONObject()
+        j.put("p", pos)
+        j.put("d", dur)
+        j.put("t", System.currentTimeMillis())
+        j.put("n", epName)
+        progressJson().put("$filmSlug|$epSlug", j)
+        saveProgressJson()
+    }
+
+    // ---------- Nhập / xuất log cá nhân ----------
+
+    fun exportLog(): String {
+        val o = JSONObject()
+        o.put("app", "phimlegacy")
+        o.put("version", 1)
+        o.put("exportedAt", System.currentTimeMillis())
+        val f = JSONArray()
+        for (x in follows()) f.put(x.toJson())
+        o.put("follows", f)
+        val h = JSONArray()
+        for (x in history()) h.put(x.toJson())
+        o.put("history", h)
+        val w = JSONArray()
+        for (x in watchedSet()) w.put(x)
+        o.put("watched", w)
+        o.put("progress", JSONObject(progressJson().toString()))
+        return o.toString(2)
+    }
+
+    /**
+     * @param replace true = xoá dữ liệu cũ rồi nạp; false = gộp (giữ cả hai, tiến trình lấy bản mới hơn)
+     * @return mô tả kết quả, ném Exception nếu file không hợp lệ
+     */
+    fun importLog(text: String, replace: Boolean): String {
+        val o = JSONObject(text)
+        if (o.optString("app") != "phimlegacy") throw IllegalArgumentException("Không phải file log của Phim Legacy")
+
+        fun films(key: String): List<Film> {
+            val out = ArrayList<Film>()
+            val a = o.optJSONArray(key) ?: return out
+            for (i in 0 until a.length()) {
+                val j = a.optJSONObject(i) ?: continue
+                val f = Film.fromJson(j)
+                if (f.slug.isNotEmpty()) out.add(f)
+            }
+            return out
+        }
+
+        fun mergeFilms(key: String, incoming: List<Film>, limit: Int) {
+            val cur = if (replace) ArrayList<Film>() else ArrayList(loadFilms(key))
+            val have = HashSet<String>()
+            for (f in cur) have.add(f.slug)
+            for (f in incoming) if (have.add(f.slug)) cur.add(f)
+            saveFilms(key, cur.take(limit))
+        }
+
+        val inFollows = films("follows")
+        val inHistory = films("history")
+        mergeFilms("follows", inFollows, Int.MAX_VALUE)
+        mergeFilms("history", inHistory, 200)
+
+        val w: MutableSet<String> = if (replace) HashSet<String>() else watchedSet()
+        val wa = o.optJSONArray("watched")
+        if (wa != null) for (i in 0 until wa.length()) w.add(wa.optString(i))
+        sp.edit().putStringSet("watched", w).apply()
+
+        val cur = if (replace) JSONObject() else progressJson()
+        val pr = o.optJSONObject("progress")
+        var n = 0
+        if (pr != null) {
+            val it = pr.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val nj = pr.optJSONObject(k) ?: continue
+                val old = cur.optJSONObject(k)
+                if (old == null || nj.optLong("t") >= old.optLong("t")) cur.put(k, nj)
+                n++
+            }
+        }
+        progressCache = cur
+        saveProgressJson()
+        return "Đã nhập: ${inFollows.size} yêu thích, ${inHistory.size} lịch sử, $n tiến trình xem"
+    }
 }

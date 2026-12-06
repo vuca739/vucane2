@@ -18,3 +18,9 @@ Cài APK lên máy: bật "Cài đặt ứng dụng không rõ nguồn gốc".
 - Bấm biểu tượng bánh răng để mở khoá chỉnh sửa (bấm lại để huỷ).
 - Bấm dấu tích bên cạnh để cập nhật/lưu lại.
 "# vucane2" 
+
+## Tính năng mới
+- **Bộ lọc kết hợp** (nút ⚙ Bộ lọc ở tab Phim): chọn cùng lúc nhiều thể loại + quốc gia + năm + ngôn ngữ (+ từ khoá ở ô tìm kiếm). Có thêm chip **Năm** để lọc nhanh.
+- **Tiến trình xem**: app nhớ phút đang xem dở của từng tập, tự tiếp tục khi mở lại, hiện giờ/thanh tiến trình ở danh sách tập và nút "Tiếp tục xem".
+- **Nhập/Xuất log** (Cài đặt → Dữ liệu cá nhân): sao lưu theo dõi, lịch sử, tiến trình ra file `.json`; nhập lại có thể gộp hoặc ghi đè.
+- **Truyền hình**: nguồn M3U mặc định `khanh71/All-In-One-IPTV`; kênh hiển thị 2–4 cột; nút **Kiểm tra kênh** chấm xanh (xem được) / đỏ (lỗi) / xám (chưa kiểm tra), chạm vào chấm để kiểm tra lại một kênh, nút **Chỉ kênh sống** để ẩn kênh lỗi.

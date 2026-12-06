@@ -10,8 +10,21 @@ object AdBlock {
         "realsrv.com", "juicyads.com", "adsterra.com", "onclickads.net", "clickadu.com",
         "hilltopads.net", "adcash.com", "admaven.com", "a-ads.com", "adnxs.com",
         "taboola.com", "outbrain.com", "mgid.com", "revcontent.com", "adskeeper.com",
-        "monetag.com", "tsyndicate.com", "bidgear.com", "acscdn.com"
+        "monetag.com", "tsyndicate.com", "bidgear.com", "acscdn.com",
+        "magsrv.com", "exdynsrv.com", "onclickmega.com", "onclasrv.com", "richpartners.com",
+        "yllix.com", "zeropark.com", "ad-maven.com", "pushnami.com", "evadav.com",
+        "adsrvr.org", "amazon-adsystem.com", "criteo.com", "pubmatic.com", "rubiconproject.com",
+        "adsco.re", "popin.cc", "ad-delivery.net", "adskeeper.com", "lentainform.com",
+        "tpmedia.com", "trafficstars.com", "plugrush.com", "ero-advertising.com", "clickaine.com"
     )
+
+    // Đường dẫn đặc trưng của quảng cáo/popunder (chặn cả khi domain lạ không có trong danh sách)
+    private val pathRe = Regex("(?i)(/popunder|/popads|/pop\\.js|adsbygoogle|/adserver|/ad-?banner|prebid|/pop-?under)")
+
+    fun isBlockedUrl(url: String?): Boolean {
+        if (url.isNullOrEmpty()) return false
+        return pathRe.containsMatchIn(url)
+    }
 
     fun isBlocked(host: String?): Boolean {
         if (host.isNullOrEmpty()) return false

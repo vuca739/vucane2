@@ -23,11 +23,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.content.pm.ActivityInfo
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
@@ -42,8 +38,6 @@ class WebPlayerActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
     private lateinit var bar: LinearLayout
-    private lateinit var cover: FrameLayout
-    private var coverGone = false
     private val hosts: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet<String>())
     private val handler = Handler(Looper.getMainLooper())
     private var ticks = 0
@@ -84,8 +78,6 @@ class WebPlayerActivity : AppCompatActivity() {
                         goNext()
                     }
                     "hosts" -> if (value.isNotEmpty()) hosts.add(value)
-                    // Phim thật đã chạy (không còn quảng cáo) -> bỏ lớp che
-                    "played" -> hideCover()
                 }
             }
         }
@@ -129,11 +121,9 @@ class WebPlayerActivity : AppCompatActivity() {
                 if (view == null) return
                 customView = view
                 customCallback = callback
-                hideCover()
                 web.visibility = View.GONE
                 bar.visibility = View.GONE
                 root.addView(view, FrameLayout.LayoutParams(MATCH, MATCH))
-                setFullscreenMode(true)
             }
 
             override fun onHideCustomView() {
@@ -145,8 +135,8 @@ class WebPlayerActivity : AppCompatActivity() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val h = request?.url?.host
                 if (h != null) hosts.add(h)
-                if (PlayerAdBlock.isBlocked(h) || PlayerAdBlock.isBlockedUrl(request?.url?.toString())) {
-                    return PlayerAdBlock.blockedResponse(request?.url?.toString())
+                if (AdBlock.isBlocked(h)) {
+                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 return null
             }
@@ -154,7 +144,7 @@ class WebPlayerActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 if (request == null) return true
                 val u = request.url
-                if (PlayerAdBlock.isBlocked(u.host) || PlayerAdBlock.isBlockedUrl(u.toString())) return true
+                if (AdBlock.isBlocked(u.host)) return true
                 // Trang chỉ nên ở yên: chặn mọi lần chuyển trang cấp cao nhất (quảng cáo redirect)
                 if (request.isForMainFrame) return true
                 val sc = u.scheme ?: ""
@@ -171,18 +161,6 @@ class WebPlayerActivity : AppCompatActivity() {
             }
         }
         root.addView(web, FrameLayout.LayoutParams(MATCH, MATCH))
-
-        // Lớp che đen: trang embed tải & chạy quảng cáo ở phía sau, người xem không thấy gì
-        // cho tới khi phim thật bắt đầu chạy (hoặc quá 15 giây / chạm vào để hiện ngay)
-        cover = FrameLayout(this)
-        cover.setBackgroundColor(Color.BLACK)
-        cover.isClickable = true
-        val coverText = label("Đang tải trình phát…\nĐã chặn quảng cáo\n\n(chạm để hiện ngay)", 13f, Colors.SUB)
-        coverText.gravity = Gravity.CENTER
-        cover.addView(coverText, FrameLayout.LayoutParams(MATCH, MATCH))
-        cover.setOnClickListener { hideCover() }
-        // Đã bỏ lớp che đen: quảng cáo đã bị chặn và bảng thông báo tự ẩn nên không cần che nữa
-        coverGone = true
 
         // Thanh công cụ phía trên
         bar = LinearLayout(this)
@@ -220,12 +198,6 @@ class WebPlayerActivity : AppCompatActivity() {
         return b
     }
 
-    private fun hideCover() {
-        if (coverGone) return
-        coverGone = true
-        cover.visibility = View.GONE
-    }
-
     private fun goNext() {
         if (EpisodePlayer.hasNext()) EpisodePlayer.next(this)
     }
@@ -242,27 +214,12 @@ class WebPlayerActivity : AppCompatActivity() {
             .show()
     }
 
-    /** Full màn hình: tự xoay ngang (theo cảm biến, xoay được cả 2 chiều ngang) + ẩn thanh hệ thống; thoát thì trả lại. */
-    private fun setFullscreenMode(on: Boolean) {
-        requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        WindowCompat.setDecorFitsSystemWindows(window, !on)
-        val ctl = WindowInsetsControllerCompat(window, window.decorView)
-        if (on) {
-            ctl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            ctl.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            ctl.show(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-
     private fun hideCustom() {
         val v = customView ?: return
         root.removeView(v)
         customView = null
         customCallback?.onCustomViewHidden()
         customCallback = null
-        setFullscreenMode(false)
         web.visibility = View.VISIBLE
         bar.visibility = View.VISIBLE
     }

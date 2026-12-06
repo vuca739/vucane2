@@ -145,8 +145,8 @@ class WebPlayerActivity : AppCompatActivity() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val h = request?.url?.host
                 if (h != null) hosts.add(h)
-                if (AdBlock.isBlocked(h) || AdBlock.isBlockedUrl(request?.url?.toString())) {
-                    return AdBlock.blockedResponse(request?.url?.toString())
+                if (PlayerAdBlock.isBlocked(h) || PlayerAdBlock.isBlockedUrl(request?.url?.toString())) {
+                    return PlayerAdBlock.blockedResponse(request?.url?.toString())
                 }
                 return null
             }
@@ -154,7 +154,7 @@ class WebPlayerActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 if (request == null) return true
                 val u = request.url
-                if (AdBlock.isBlocked(u.host) || AdBlock.isBlockedUrl(u.toString())) return true
+                if (PlayerAdBlock.isBlocked(u.host) || PlayerAdBlock.isBlockedUrl(u.toString())) return true
                 // Trang chỉ nên ở yên: chặn mọi lần chuyển trang cấp cao nhất (quảng cáo redirect)
                 if (request.isForMainFrame) return true
                 val sc = u.scheme ?: ""

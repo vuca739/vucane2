@@ -236,7 +236,12 @@ object Api {
         val key = Settings.apiBase + "|" + path + "|" + page
         val hit = pageCache[key]
         if (hit != null && System.currentTimeMillis() - hit.first < 10 * 60 * 1000L) return hit.second
-        val r = filmsSync(path, page)
+        val r = try {
+            filmsSync(path, page)
+        } catch (e: ApiException) {
+            // 404 = tiêu chí/trang này không có phim (hoặc quá trang cuối): coi như rỗng, không phải lỗi
+            if (e.message?.contains("(404)") == true) PageResult(emptyList(), 1) else throw e
+        }
         pageCache[key] = System.currentTimeMillis() to r
         return r
     }
@@ -249,7 +254,9 @@ object Api {
                 post { cb(r, null) }
             } catch (e: ApiException) {
                 val m = e.message
-                post { cb(null, m) }
+                // 404 = danh sách này không có phim (hoặc quá trang cuối): trả về rỗng để hiện "không có phim" thay vì báo lỗi
+                if (m != null && m.contains("(404)")) post { cb(PageResult(emptyList(), 1), null) }
+                else post { cb(null, m) }
             } catch (e: Exception) {
                 post { cb(null, "Lỗi tải dữ liệu") }
             }

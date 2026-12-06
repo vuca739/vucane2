@@ -32,6 +32,8 @@ class PlayerActivity : AppCompatActivity() {
     private var filmSlug = ""
     private var epSlug = ""
     private var epName = ""
+    private var tvMarked = false
+    private val isTv: Boolean get() = !series && filmSlug.isEmpty()
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val saver = object : Runnable {
         override fun run() {
@@ -112,6 +114,11 @@ class PlayerActivity : AppCompatActivity() {
         pv.player = p
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                // Kênh TV phát được thật thì ghi xanh, dù lần kiểm tra trước báo đỏ
+                if (playbackState == Player.STATE_READY && isTv && !tvMarked) {
+                    tvMarked = true
+                    Api.background { Settings.setTvResult(url, true) }
+                }
                 if (playbackState == Player.STATE_ENDED) {
                     if (filmSlug.isNotEmpty() && epSlug.isNotEmpty()) {
                         val d = p.duration
@@ -122,6 +129,10 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (isTv && !tvMarked) {
+                    tvMarked = true
+                    Api.background { Settings.setTvResult(url, false) }
+                }
                 val fb = fallback
                 if (fb != null) {
                     EpisodePlayer.launchWeb(this@PlayerActivity, fb, title, this@PlayerActivity)

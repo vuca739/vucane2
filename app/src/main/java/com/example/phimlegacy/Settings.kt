@@ -267,6 +267,14 @@ object Settings {
         sp.edit().putString("tvstatus", o.toString()).apply()
     }
 
+    /** Ghi kết quả thực tế khi xem kênh (phát được = xanh, lỗi = đỏ) */
+    @Synchronized
+    fun setTvResult(url: String, ok: Boolean) {
+        val m = HashMap(tvStatus())
+        m[url] = Pair(ok, System.currentTimeMillis())
+        saveTvStatus(m)
+    }
+
     var tvHideBad: Boolean
         get() = sp.getBoolean("tvHideBad", false)
         set(value) {

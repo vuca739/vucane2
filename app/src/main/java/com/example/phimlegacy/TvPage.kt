@@ -149,7 +149,31 @@ class TvPage(ctx: Context) : TabPage(ctx) {
     }
 
     override fun onShow() {
-        if (loadedUrl != Settings.m3uUrl) reload() else scheduleLazy()
+        if (loadedUrl != Settings.m3uUrl) reload() else {
+            syncFromDisk()
+            scheduleLazy()
+        }
+    }
+
+    /** Lấy kết quả mới hơn đã lưu (ví dụ vừa xem một kênh đỏ mà phát được thì chuyển thành xanh) */
+    private fun syncFromDisk() {
+        val my = loadToken
+        Api.background {
+            val disk = Settings.tvStatus()
+            Api.post {
+                if (my != loadToken) return@post
+                var changed = false
+                for (c in channels()) {
+                    val d = disk[c.url] ?: continue
+                    if (d.second > (stamp[c.url] ?: 0L)) {
+                        status[c.url] = if (d.first) OK else BAD
+                        stamp[c.url] = d.second
+                        changed = true
+                    }
+                }
+                if (changed) rebuildVisible()
+            }
+        }
     }
 
     private fun setMsg(t: String?) {
@@ -364,7 +388,17 @@ class TvPage(ctx: Context) : TabPage(ctx) {
         for ((u, st) in status) {
             if (st == OK || st == BAD) snap[u] = Pair(st == OK, stamp[u] ?: now)
         }
-        Api.background { Settings.saveTvStatus(snap) }
+        Api.background {
+            // Gộp với dữ liệu trên đĩa: bản nào mới hơn thì thắng (tránh ghi đè kết quả vừa xem kênh)
+            val disk = Settings.tvStatus()
+            val merged = HashMap<String, Pair<Boolean, Long>>()
+            for ((u, d) in disk) if (now - d.second < TTL_MS) merged[u] = d
+            for ((u, v) in snap) {
+                val d = merged[u]
+                if (d == null || v.second >= d.second) merged[u] = v
+            }
+            Settings.saveTvStatus(merged)
+        }
     }
 
     // ---------- Kiểm tra toàn bộ (bấm nút) ----------

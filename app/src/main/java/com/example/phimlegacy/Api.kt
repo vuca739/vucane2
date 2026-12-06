@@ -57,64 +57,116 @@ object Api {
         }
     }
 
-    /** Đọc tối đa [limit] byte đầu của url (có tự theo redirect kể cả http<->https). Trả (mã HTTP, nội dung) */
-    private fun peek(url: String, limit: Int, depth: Int = 0): Pair<Int, String> {
+    /** Lỗi chắc chắn là kênh hỏng (404/410): không cần thử lại */
+    private class DefinitiveFail(msg: String) : Exception(msg)
+
+    // Mỗi máy chủ chỉ cho tối đa 2 lượt kiểm tra cùng lúc: nhiều máy chủ IPTV giới hạn số kết nối
+    // và sẽ từ chối bớt nếu mình bắn cả chục yêu cầu một lúc (trước đây gây báo đỏ nhầm)
+    private val hostLocks = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.Semaphore>()
+
+    private fun resolveUrl(base: String, loc: String): String =
+        try {
+            URL(URL(base), loc).toString()
+        } catch (e: Exception) {
+            loc
+        }
+
+    /** Đọc những byte đầu của url (tự theo redirect kể cả http<->https). Không gửi header Range vì nhiều máy chủ trả lỗi 416. */
+    private fun peekOnce(url: String, limit: Int, timeoutMs: Int, depth: Int = 0): ByteArray {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
-            conn.connectTimeout = 7000
-            conn.readTimeout = 7000
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
             conn.instanceFollowRedirects = false
             conn.setRequestProperty("User-Agent", UA)
-            conn.setRequestProperty("Range", "bytes=0-${limit - 1}")
             conn.setRequestProperty("Accept", "*/*")
             val code = conn.responseCode
-            if (code in 300..399 && depth < 5) {
-                val loc = conn.getHeaderField("Location") ?: return Pair(code, "")
-                return peek(URI(url).resolve(loc).toString(), limit, depth + 1)
+            if (code in 300..399) {
+                if (depth >= 6) throw java.io.IOException("Quá nhiều lần chuyển hướng")
+                val loc = conn.getHeaderField("Location") ?: throw java.io.IOException("Chuyển hướng thiếu địa chỉ")
+                return peekOnce(resolveUrl(url, loc), limit, timeoutMs, depth + 1)
             }
-            if (code !in 200..299) return Pair(code, "")
+            if (code == 404 || code == 410) throw DefinitiveFail("HTTP $code")
+            if (code !in 200..299) throw java.io.IOException("HTTP $code")
             val buf = ByteArray(limit)
             var n = 0
-            conn.inputStream.use { ins ->
+            val ins = conn.inputStream
+            try {
                 while (n < limit) {
                     val r = ins.read(buf, n, limit - n)
                     if (r < 0) break
                     n += r
+                    // Luồng nhị phân (TS/mp4/flv...) chỉ cần vài trăm byte đầu; playlist văn bản thì đọc thêm
+                    val b0 = buf[0].toInt() and 0xFF
+                    val textLike = b0 == 0x23 || b0 == 0xEF || b0 <= 0x20 || b0 == 0x3C || b0 == 0x7B
+                    if (n >= 188 && !textLike) break
                 }
+            } catch (e: java.net.SocketTimeoutException) {
+                // Server giữ kết nối mở sau khi gửi xong playlist: có dữ liệu rồi thì vẫn dùng được
+                if (n == 0) throw e
             }
-            return Pair(code, String(buf, 0, n, Charsets.ISO_8859_1))
+            return buf.copyOf(n)
         } finally {
             conn.disconnect()
         }
     }
 
-    /**
-     * Kiểm tra nhanh một kênh có xem được không (chạy trên luồng nền, ném lỗi = không xem được).
-     * - Playlist HLS: phải bắt đầu bằng #EXTM3U; nếu là master playlist thì thử thêm 1 bản con.
-     * - Luồng khác (ts/mp4/...): server trả 2xx và có dữ liệu.
-     */
-    fun probeChannel(url: String): Boolean {
-        return try {
-            val (_, body) = peek(url, 4096)
-            if (body.isEmpty()) return false
-            if (body.trimStart().startsWith("#EXTM3U")) {
-                if (body.contains("#EXT-X-STREAM-INF")) {
-                    val lines = body.lines().map { it.trim() }
-                    val i = lines.indexOfFirst { it.startsWith("#EXT-X-STREAM-INF") }
-                    val sub = lines.drop(i + 1).firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
-                    if (sub != null) {
-                        val subUrl = URI(url).resolve(sub).toString()
-                        val (_, b2) = peek(subUrl, 2048)
-                        return b2.trimStart().startsWith("#EXTM3U")
+    private fun evaluate(url: String, timeoutMs: Int): Boolean {
+        val body = peekOnce(url, 4096, timeoutMs)
+        if (body.isEmpty()) throw java.io.IOException("Không có dữ liệu")
+        val t = String(body, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+        if (t.startsWith("#EXT")) {
+            if (t.contains("#EXT-X-STREAM-INF")) {
+                val lines = t.lines().map { it.trim() }
+                val i = lines.indexOfFirst { it.startsWith("#EXT-X-STREAM-INF") }
+                val sub = lines.drop(i + 1).firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                if (sub != null) {
+                    try {
+                        peekOnce(resolveUrl(url, sub), 2048, timeoutMs)
+                    } catch (e: DefinitiveFail) {
+                        return false
+                    } catch (e: Exception) {
+                        // Playlist chính còn sống, bản con chỉ lỗi thoáng qua: vẫn coi là xem được
                     }
                 }
-                true
-            } else {
-                // Trang HTML báo lỗi/đăng nhập không phải luồng video
-                !(body.trimStart().startsWith("<") || body.contains("<html", true))
             }
+            return true
+        }
+        // Trang HTML/JSON báo lỗi ("quá nhiều kết nối", đăng nhập...) không phải luồng video; thử lại sau
+        if (t.startsWith("<") || t.startsWith("{")) throw java.io.IOException("Không phải luồng video")
+        return true
+    }
+
+    /**
+     * Kiểm tra một kênh có xem được không (chạy trên luồng nền).
+     * Chỉ kết luận "hỏng" khi lỗi chắc chắn (404/410) hoặc đã thử lại 2 lần (8 giây rồi 14 giây) vẫn lỗi,
+     * để tránh báo đỏ nhầm vì mạng chậm hoặc máy chủ giới hạn kết nối.
+     */
+    fun probeChannel(rawUrl: String): Boolean {
+        val url = rawUrl.substringBefore('|').trim() // bỏ phần "|User-Agent=..." kiểu Kodi nếu có
+        val host = try {
+            URL(url).host
         } catch (e: Exception) {
-            false
+            return false
+        }
+        val lock = hostLocks.getOrPut(host) { java.util.concurrent.Semaphore(2) }
+        lock.acquire()
+        try {
+            val timeouts = intArrayOf(8000, 14000)
+            for ((i, t) in timeouts.withIndex()) {
+                try {
+                    return evaluate(url, t)
+                } catch (e: DefinitiveFail) {
+                    return false
+                } catch (e: Exception) {
+                    if (e.message?.contains("ICY") == true) return true // radio/shoutcast trả "ICY 200 OK"
+                    if (i == timeouts.size - 1) return false
+                    Thread.sleep(1500)
+                }
+            }
+            return false
+        } finally {
+            lock.release()
         }
     }
 

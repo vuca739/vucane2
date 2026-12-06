@@ -150,6 +150,44 @@
       }
     } catch(e){}
   }
+  // Con lop nen/anh nao (khac nut icon, thanh dieu khien) dang phu len video khong?
+  var okTicks = 0;
+  function grayVisible(){
+    try {
+      var pts = [[0.5, 0.5], [0.3, 0.4], [0.7, 0.6], [0.5, 0.3]];
+      for (var a = 0; a < pts.length; a++) {
+        var stk = document.elementsFromPoint(window.innerWidth * pts[a][0], window.innerHeight * pts[a][1]);
+        for (var q = 0; q < stk.length; q++) {
+          var e = stk[q], tg = e.tagName;
+          if (tg === 'VIDEO' || tg === 'HTML' || tg === 'BODY') continue;
+          if (e.closest && e.closest('.jw-icon,.jw-controlbar,.jw-slider-time')) continue;
+          var cs = window.getComputedStyle(e);
+          if (cs.backgroundImage && cs.backgroundImage !== 'none') return true;
+          var m = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/.exec(cs.backgroundColor || '');
+          if (m && (m[4] === undefined || parseFloat(m[4]) > 0.05) && (+m[1] + +m[2] + +m[3]) > 60) return true;
+        }
+      }
+    } catch(e){}
+    return false;
+  }
+  // Nhat ky dien bien 12 giay dau (chi ghi khi thay doi) -> xem trong nut Hosts de biet khung xam xuat hien luc nao
+  var tlLast = '';
+  setInterval(function(){
+    if (Date.now() - apBoot > 12000) return;
+    try {
+      var j = window.jwplayer && window.jwplayer(), st = (j && j.getState) ? j.getState() : '-';
+      var v = document.querySelector('video');
+      var stk = document.elementsFromPoint(window.innerWidth / 2, window.innerHeight / 2), ss = [];
+      for (var q = 0; q < stk.length && q < 6; q++) {
+        var e = stk[q], cn = (e.className && e.className.baseVal !== undefined) ? e.className.baseVal : e.className;
+        var bi = window.getComputedStyle(e).backgroundImage;
+        ss.push(e.tagName + '.' + String(cn).slice(0, 24) + ((bi && bi !== 'none') ? '[BG]' : ''));
+      }
+      var sig = st + '|' + (v ? ((v.paused ? 'P' : 'p') + Math.floor(v.currentTime) + '/' + v.readyState) : 'nov') + '|' + ss.join(',');
+      if (sig !== tlLast) { tlLast = sig; postMsg('hosts', '[tl ' + (Date.now() - apBoot) + '] ' + sig); }
+    } catch(e){}
+  }, 200);
+
   function kickPlay(){
     if (autoDone) return;
     try { var j = window.jwplayer && window.jwplayer(); if (j && j.getState) { var s = j.getState(); if (s === 'paused' || s === 'idle') j.play(true); } } catch(e){}
@@ -299,9 +337,11 @@
     // Bao app bo lop che den: CHI khi phim that da chay that su (qua ~1.2 giay, co du lieu), de khung xam kip bien mat
     if (!playedSent) {
       var mv = document.querySelector('video');
-      if (mv && !mv.paused && isFinite(mv.duration) && mv.duration > 240 && mv.currentTime > 1.2 && mv.readyState >= 3) {
+      var okNow = mv && !mv.paused && isFinite(mv.duration) && mv.duration > 240 && mv.currentTime > 1.2 && mv.readyState >= 3 && !grayVisible();
+      okTicks = okNow ? okTicks + 1 : 0;
+      if (okTicks >= 3) {   // on dinh ~1 giay lien tuc, khong con lop nen/anh nao phu len video
         playedSent = true;
-        setTimeout(function(){ postMsg('played', 'played'); }, 250);
+        postMsg('played', 'played');
       }
     }
     autoplay(inAd);

@@ -41,6 +41,8 @@ object PlayerAdBlock {
     fun isBlocked(host: String?): Boolean {
         if (host.isNullOrEmpty()) return false
         val h = host.lowercase()
+        // jpsNN.hihihohoN.top là máy chủ phát luồng video của một số phim (chặn nó thì phim đứng ở vòng xoay "Đang tải")
+        if (Regex("^jps\\d*\\.").containsMatchIn(h) && hostRe.containsMatchIn(h)) return false
         if (hostRe.containsMatchIn(h)) return true
         for (d in domains) {
             if (h == d || h.endsWith(".$d")) return true

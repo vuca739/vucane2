@@ -45,6 +45,7 @@ class WebPlayerActivity : AppCompatActivity() {
     private lateinit var cover: FrameLayout
     private var coverGone = false
     private val hosts: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet<String>())
+    private val reqLog: MutableList<String> = Collections.synchronizedList(ArrayList<String>())
     private val handler = Handler(Looper.getMainLooper())
     private var ticks = 0
     private var endedHandled = false
@@ -153,7 +154,13 @@ class WebPlayerActivity : AppCompatActivity() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val h = request?.url?.host
                 if (h != null) hosts.add(h)
-                if (PlayerAdBlock.isBlocked(h) || PlayerAdBlock.isBlockedUrl(request?.url?.toString())) {
+                val blocked = PlayerAdBlock.isBlocked(h) || PlayerAdBlock.isBlockedUrl(request?.url?.toString())
+                val ru = request?.url
+                if (ru != null && h != null && !h.endsWith("nguonc.com")) {
+                    val line = (if (blocked) "[CHẶN] " else "[qua] ") + h + (ru.path ?: "").let { if (it.length > 60) it.take(60) + "…" else it }
+                    synchronized(reqLog) { if (reqLog.size < 80) reqLog.add(line) }
+                }
+                if (blocked) {
                     return PlayerAdBlock.blockedResponse(request?.url?.toString())
                 }
                 return null
@@ -243,11 +250,12 @@ class WebPlayerActivity : AppCompatActivity() {
 
     private fun showHosts() {
         val list = synchronized(hosts) { hosts.toList() }
-        val text = if (list.isEmpty()) "(chưa có)" else list.joinToString("\n")
+        val reqs = synchronized(reqLog) { reqLog.toList() }
+        val text = "--- YÊU CẦU (bản v3, " + reqs.size + " dòng) ---\n" + reqs.joinToString("\n") + "\n\n--- HOST ---\n" + (if (list.isEmpty()) "(chưa có)" else list.joinToString("\n"))
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("hosts", text))
         AlertDialog.Builder(this)
-            .setTitle("Các host đã tải (đã copy)")
+            .setTitle("Hosts v3 (đã copy)")
             .setMessage(text)
             .setPositiveButton("OK", null)
             .show()

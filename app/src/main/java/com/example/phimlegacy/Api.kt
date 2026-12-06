@@ -21,6 +21,9 @@ object Api {
     // nên khi TV đang kiểm tra kênh thì tìm kiếm phim phải xếp hàng chờ rất lâu
     private val ioApi = Executors.newFixedThreadPool(8)
     private val pageCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, PageResult>>()
+    // Thống kê cho bộ lọc kết hợp (hiện trong thông báo cuối): số trang bị 404 và lỗi gần nhất
+    val stat404 = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile var lastScanError = ""
     private val ui = Handler(Looper.getMainLooper())
 
     fun post(r: () -> Unit) {
@@ -36,7 +39,7 @@ object Api {
     }
 
     /** GET văn bản thuần. Ném ApiException khi lỗi. */
-    fun httpGet(url: String, referer: String? = null): String {
+    fun httpGet(url: String, referer: String? = null, accept: String = "application/json, text/plain, */*"): String {
         val conn: HttpURLConnection
         try {
             conn = URL(url).openConnection() as HttpURLConnection
@@ -50,7 +53,7 @@ object Api {
             conn.readTimeout = 25000
             conn.instanceFollowRedirects = true
             conn.setRequestProperty("User-Agent", UA)
-            conn.setRequestProperty("Accept", "application/json, text/plain, */*")
+            conn.setRequestProperty("Accept", accept)
             if (referer != null) conn.setRequestProperty("Referer", referer)
             val code = conn.responseCode
             if (code == 429) throw ApiException("Gọi API quá nhanh (429), đợi chút rồi thử lại")
@@ -240,7 +243,8 @@ object Api {
             filmsSync(path, page)
         } catch (e: ApiException) {
             // 404 = tiêu chí/trang này không có phim (hoặc quá trang cuối): coi như rỗng, không phải lỗi
-            if (e.message?.contains("(404)") == true) PageResult(emptyList(), 1) else throw e
+            if (e.message?.contains("(404)") == true) { stat404.incrementAndGet(); PageResult(emptyList(), 1) }
+            else { lastScanError = e.message ?: ""; throw e }
         }
         pageCache[key] = System.currentTimeMillis() to r
         return r
@@ -260,6 +264,141 @@ object Api {
             } catch (e: Exception) {
                 post { cb(null, "Lỗi tải dữ liệu") }
             }
+        }
+    }
+
+
+    // ======================================================================================
+    // Lọc kết hợp bằng chính trang lọc của web (phim.nguonc.com/danh-sach-phim?cats[6]=7&cats[47]=73...)
+    // Web lọc phía máy chủ nên chỉ cần 1 lần tải cho mỗi trang kết quả.
+    // ======================================================================================
+
+    private fun webBase(): String = try {
+        val u = URL(Settings.apiBase)
+        u.protocol + "://" + u.host
+    } catch (e: Exception) {
+        "https://phim.nguonc.com"
+    }
+
+    /** Bỏ dấu, bỏ khoảng trắng và ký tự lạ, hạ chữ thường: "Hành động" -> "hanhdong" */
+    private fun norm(s: String): String {
+        val d = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+        val sb = StringBuilder()
+        for (c in d) {
+            if (Character.getType(c) == Character.NON_SPACING_MARK.toInt()) continue
+            if (c == 'đ') sb.append('d') else if (c.isLetterOrDigit()) sb.append(c)
+        }
+        return sb.toString()
+    }
+
+    // Tên trong app khác tên trên web
+    private val nameAlias = mapOf("haihuoc" to "hai", "vientuong" to "khoahocvientuong")
+
+    private fun key(name: String): String {
+        val n = norm(name)
+        return nameAlias[n] ?: n
+    }
+
+    // nhóm (đã chuẩn hoá tên: "theloai", "quocgia", "nam", "dinhdang") -> (mã nhóm, tên mục -> mã mục)
+    @Volatile private var webCatsCache: Map<String, Pair<String, Map<String, String>>>? = null
+
+    private fun webCats(): Map<String, Pair<String, Map<String, String>>> {
+        webCatsCache?.let { return it }
+        val html = httpGet(webBase() + "/danh-sach-phim", null, "text/html,application/xhtml+xml,*/*;q=0.8")
+        val sel = Regex("<span>\\s*([^<]+?)\\s*</span>\\s*<select\\s+name=\"cats\\[(\\d+)\\]\"\\s*>(.*?)</select>", RegexOption.DOT_MATCHES_ALL)
+        val opt = Regex("<option\\s+value=\"(\\d*)\"[^>]*>\\s*([^<]*?)\\s*</option>")
+        val out = HashMap<String, Pair<String, Map<String, String>>>()
+        for (m in sel.findAll(html)) {
+            val items = HashMap<String, String>()
+            for (o in opt.findAll(m.groupValues[3])) {
+                val id = o.groupValues[1]
+                if (id.isEmpty()) continue
+                items[key(o.groupValues[2].replace("&amp;", "&"))] = id
+            }
+            if (items.isNotEmpty()) out[norm(m.groupValues[1])] = m.groupValues[2] to items
+        }
+        if (out.isEmpty()) throw ApiException("Không đọc được bộ lọc của web")
+        webCatsCache = out
+        return out
+    }
+
+    /** sel = danh sách (tên nhóm, tên mục), ví dụ ("Thể loại","Hành động"). Trả null nếu có mục không ghép được mã. */
+    fun webQuery(sel: List<Pair<String, String>>): String? {
+        val cats = webCats()
+        val parts = ArrayList<String>()
+        for ((g, name) in sel) {
+            val grp = cats[norm(g)] ?: return null
+            val id = grp.second[key(name)] ?: return null
+            parts.add("cats%5B" + grp.first + "%5D=" + id)
+        }
+        return parts.joinToString("&")
+    }
+
+    /** Một trang kết quả của web: (danh sách slug theo thứ tự, tổng số trang đọc được hoặc 0 nếu không rõ) */
+    fun webListSync(query: String, page: Int): Pair<List<String>, Int> {
+        val html = httpGet(
+            webBase() + "/danh-sach-phim?" + query + "&sort_field=new&page=" + page,
+            null, "text/html,application/xhtml+xml,*/*;q=0.8"
+        )
+        val slugs = LinkedHashSet<String>()
+        for (m in Regex("href=\"(?:https?://[^\"/]+)?/phim/([^\"/?#]+)/?(?:[?#][^\"]*)?\"").findAll(html)) slugs.add(m.groupValues[1])
+        var maxPage = 0
+        for (m in Regex("[?&]page=(\\d+)").findAll(html)) {
+            val p = m.groupValues[1].toIntOrNull() ?: continue
+            if (p > maxPage) maxPage = p
+        }
+        return slugs.toList() to maxPage
+    }
+
+    private val filmCatCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Film, Set<String>>>()
+
+    /** Chi tiết 1 phim: (thông tin phim, tập các tên thể loại/quốc gia/năm/định dạng đã chuẩn hoá). null nếu lỗi. */
+    private fun filmWithCats(slug: String): Pair<Film, Set<String>>? {
+        filmCatCache[slug]?.let { return it }
+        for (attempt in 0 until 2) {
+            try {
+                val m = getJson("film/$slug").optJSONObject("movie") ?: return null
+                val names = HashSet<String>()
+                val cat = m.optJSONObject("category")
+                if (cat != null) {
+                    val keys = cat.keys()
+                    while (keys.hasNext()) {
+                        val items = cat.optJSONObject(keys.next())?.optJSONArray("list") ?: continue
+                        for (i in 0 until items.length()) {
+                            val n = items.optJSONObject(i)?.str("name").orEmpty()
+                            if (n.isNotEmpty()) names.add(key(n))
+                        }
+                    }
+                }
+                val r = parseFilm(m) to (names as Set<String>)
+                filmCatCache[slug] = r
+                return r
+            } catch (e: Exception) {
+                try { Thread.sleep(400L) } catch (ie: InterruptedException) { return null }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Từ danh sách slug của trang web, lấy thông tin phim (song song) và chỉ giữ phim thật sự khớp mọi tiêu chí
+     * (trang web còn có phim gợi ý ở cột bên cạnh, cần loại ra).
+     */
+    fun verifyFilms(slugs: List<String>, sel: List<Pair<String, String>>): List<Film> {
+        val need = sel.map { key(it.second) }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+        try {
+            val futures = slugs.map { s -> pool.submit(java.util.concurrent.Callable<Pair<Film, Set<String>>?> { filmWithCats(s) }) }
+            val out = ArrayList<Film>()
+            for (f in futures) {
+                val r: Pair<Film, Set<String>>? = try { f.get() } catch (e: Exception) { null }
+                if (r == null) continue
+                // Không đọc được thể loại thì chấp nhận (tránh loại nhầm), đọc được thì phải chứa đủ mọi tiêu chí
+                if (r.second.isEmpty() || r.second.containsAll(need)) out.add(r.first)
+            }
+            return out
+        } finally {
+            pool.shutdownNow()
         }
     }
 

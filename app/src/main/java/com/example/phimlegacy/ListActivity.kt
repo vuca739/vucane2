@@ -18,6 +18,14 @@ class ListActivity : AppCompatActivity() {
     private var loading = false
     private var token = 0
 
+    // Chế độ lọc kết hợp bằng trang lọc của web
+    private var webSel: List<Pair<String, String>>? = null
+    private var webMode = false
+    private var webQuery: String? = null
+    private var webPage = 0
+    private var webDone = false
+    private val webSeen = HashSet<String>()
+
     companion object {
         fun start(ctx: Context, title: String, path: String, emptyText: String, langFilter: String?) {
             val i = Intent(ctx, ListActivity::class.java)
@@ -32,8 +40,9 @@ class ListActivity : AppCompatActivity() {
          * Lọc kết hợp nhiều tiêu chí (thể loại + quốc gia + năm + từ khoá ...).
          * API chỉ lọc được từng tiêu chí riêng, nên app lấy từng danh sách rồi giao nhau (xem startScan).
          */
-        fun startMulti(ctx: Context, title: String, paths: List<String>, langFilter: String?) {
+        fun startMulti(ctx: Context, title: String, paths: List<String>, langFilter: String?, web: List<Pair<String, String>>? = null) {
             val i = Intent(ctx, ListActivity::class.java)
+            if (web != null) i.putExtra("web", web.map { it.first + "|" + it.second }.toTypedArray())
             i.putExtra("title", title)
             i.putExtra("paths", paths.toTypedArray())
             i.putExtra("empty", "Không có phim nào khớp tất cả bộ lọc")
@@ -52,6 +61,10 @@ class ListActivity : AppCompatActivity() {
         val ps = intent.getStringArrayExtra("paths")
         paths = if (ps != null && ps.isNotEmpty()) ps.toList() else listOf(path)
         if (paths.size == 1) path = paths[0]
+        webSel = intent.getStringArrayExtra("web")?.mapNotNull {
+            val k = it.indexOf('|')
+            if (k > 0) it.substring(0, k) to it.substring(k + 1) else null
+        }?.takeIf { it.isNotEmpty() }
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -79,7 +92,94 @@ class ListActivity : AppCompatActivity() {
         grid.films.clear()
         grid.notifyChanged()
         grid.showStatus(null)
-        if (paths.size > 1) startScan() else loadNext()
+        webMode = false
+        webQuery = null
+        webPage = 0
+        webDone = false
+        webSeen.clear()
+        if (paths.size > 1) { if (webSel != null) startWeb() else startScan() } else loadNext()
+    }
+
+    /** Lọc kết hợp bằng trang lọc của web: lấy mã tiêu chí từ web rồi tải từng trang kết quả */
+    private fun startWeb() {
+        val my = token
+        loading = true
+        grid.setRefreshing(true)
+        grid.showStatus("Đang lọc…")
+        val sel = webSel ?: return
+        Api.backgroundApi {
+            val q = try { Api.webQuery(sel) } catch (e: Exception) { null }
+            Api.post {
+                if (my != token) return@post
+                if (q == null) {
+                    // Không ghép được mã tiêu chí (ví dụ "Âu Mỹ") hoặc web đổi giao diện: quay lại cách quét danh sách
+                    loading = false
+                    webMode = false
+                    startScan()
+                } else {
+                    webQuery = q
+                    webMode = true
+                    loading = false
+                    loadWeb(0)
+                }
+            }
+        }
+    }
+
+    private fun loadWeb(hops: Int) {
+        if (loading || webDone) return
+        val q = webQuery ?: return
+        val sel = webSel ?: return
+        loading = true
+        val my = token
+        grid.setRefreshing(true)
+        val next = webPage + 1
+        val lf = langFilter
+        Api.backgroundApi {
+            var slugs: List<String> = emptyList()
+            var films: List<Film> = emptyList()
+            var total = 0
+            var err: String? = null
+            try {
+                val r = Api.webListSync(q, next)
+                slugs = r.first
+                total = r.second
+                if (slugs.isNotEmpty()) films = Api.verifyFilms(slugs, sel)
+            } catch (e: ApiException) {
+                if (e.message?.contains("(404)") != true) err = e.message ?: "Lỗi tải dữ liệu"
+            } catch (e: Exception) {
+                err = e.message ?: "Lỗi tải dữ liệu"
+            }
+            Api.post {
+                if (my != token) return@post
+                loading = false
+                grid.setRefreshing(false)
+                val errMsg: String? = err
+                if (errMsg != null) {
+                    if (grid.films.isEmpty()) grid.showStatus(errMsg + "\nKéo xuống để thử lại")
+                    return@post
+                }
+                webPage = next
+                val newSlugs = slugs.filter { webSeen.add(it) }
+                // Hết danh sách: trang rỗng, đã tới trang cuối, hoặc web trả lại đúng các phim đã có (trang vượt quá cuối)
+                if (slugs.isEmpty() || newSlugs.isEmpty() || (total > 0 && next >= total)) webDone = true
+                val have = HashSet<String>()
+                for (f in grid.films) have.add(f.slug)
+                var added = 0
+                for (f in films) {
+                    if (lf != null && !f.language.contains(lf, ignoreCase = true)) continue
+                    if (have.add(f.slug)) { grid.films.add(f); added++ }
+                }
+                grid.notifyChanged()
+                if (added == 0 && !webDone && hops < 40) {
+                    loadWeb(hops + 1) // trang này không có phim khớp: lấy tiếp để màn hình không bị trống
+                } else if (grid.films.isEmpty()) {
+                    grid.showStatus(emptyText)
+                } else {
+                    grid.showStatus(null)
+                }
+            }
+        }
     }
 
     /**
@@ -94,6 +194,8 @@ class ListActivity : AppCompatActivity() {
         grid.showStatus("Đang quét bộ lọc…")
         val lf = langFilter
         val ps = paths
+        Api.stat404.set(0)
+        Api.lastScanError = ""
         val n = ps.size
         Thread {
             val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
@@ -181,6 +283,8 @@ class ListActivity : AppCompatActivity() {
                                 "Quét xong: ${list.size} phim khớp • ${done.get() - failed.get()}/$totalPages trang" +
                                     (if (failed.get() > 0) " (lỗi ${failed.get()} trang, kéo xuống để quét lại)" else "") +
                                     (if (truncated) " • danh sách quá dài, có thể thiếu" else "") +
+                                    (if (Api.stat404.get() > 0) " • ${Api.stat404.get()} trang trả 404" else "") +
+                                    (if (Api.lastScanError.isNotEmpty()) " • lỗi cuối: ${Api.lastScanError}" else "") +
                                     "\nSố phim từng tiêu chí: $sizes",
                                 android.widget.Toast.LENGTH_LONG
                             ).show()
@@ -216,7 +320,10 @@ class ListActivity : AppCompatActivity() {
     }
 
     private fun loadNext(hops: Int = 0) {
-        if (paths.size > 1) return // chế độ nhiều tiêu chí do startScan lo
+        if (paths.size > 1) { // nhiều tiêu chí: do startWeb/loadWeb hoặc startScan lo
+            if (webMode) loadWeb(0)
+            return
+        }
         if (loading || page >= totalPages) return
         loading = true
         val my = token

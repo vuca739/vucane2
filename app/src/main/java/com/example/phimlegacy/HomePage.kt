@@ -170,7 +170,16 @@ class HomePage(ctx: Context) : TabPage(ctx) {
         when {
             paths.isEmpty() -> ListActivity.start(ctx, title, "films/phim-moi-cap-nhat", "Chưa có phim nào", lang)
             paths.size == 1 -> ListActivity.start(ctx, title, paths[0], "Không có phim nào khớp", lang)
-            else -> ListActivity.startMulti(ctx, title, paths, lang)
+            else -> {
+                // Lọc bằng trang lọc của web (nhanh): chỉ khi không có từ khoá và tối đa 1 thể loại (web chỉ nhận 1 mục mỗi nhóm)
+                val web = ArrayList<Pair<String, String>>()
+                if (kw.isEmpty() && selGenres.size <= 1) {
+                    selGenres.firstOrNull()?.let { g -> web.add("Thể loại" to genres.first { it.second == g }.first) }
+                    selCountry?.let { c -> web.add("Quốc gia" to countries.first { it.second == c }.first) }
+                    selYear?.let { y -> web.add("Năm" to y) }
+                }
+                ListActivity.startMulti(ctx, title, paths, lang, if (web.size >= 2) web else null)
+            }
         }
     }
 

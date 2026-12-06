@@ -1,5 +1,65 @@
 (function(){
   try { window.open = function(){ return null; }; } catch(e){}
+  // Chan popup/popunder: script quang cao hay tao the <a> roi goi .click() hoac phat click gia
+  var ownClick = false;
+  function ownClickEl(el){ ownClick = true; try { el.click(); } catch(e){} ownClick = false; }
+  function crossHost(h){ try { return new URL(h, location.href).host !== location.host; } catch(e){ return false; } }
+  try {
+    var ac = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function(){
+      if (!ownClick && this.href && /^https?:/i.test(this.href) && crossHost(this.href)) return;
+      return ac.apply(this, arguments);
+    };
+  } catch(e){}
+  document.addEventListener('click', function(e){
+    if (e.isTrusted || ownClick) return;
+    var a = e.target && e.target.closest ? e.target.closest('a') : null;
+    if (a && a.href && /^https?:/i.test(a.href) && crossHost(a.href)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  // ===== TAT TIENG MAC DINH, CHI BAT LAI KHI PHIM THAT CHAY =====
+  // Moi the video/audio deu bi tat tieng ngay tu luc tao/phat (truoc khi quang cao kip phat tieng).
+  // Chi bat tieng khi xac dinh la phim that: thoi luong > 4 phut (hoac > 90 giay khi khong co chu quang cao).
+  var adTextNow = false;
+  function isMain(v){
+    var d = v.duration;
+    if (!isFinite(d)) return false;
+    if (d > 240) return !adTextNow || v.currentTime > 120; // qua 2 phut thi coi la phim, tranh nhan nham chu "Ad"
+    return d > 90 && !adTextNow;
+  }
+  function applyMute(v){
+    try {
+      if (!isMain(v)) {
+        v.__main = false;
+        if (!v.muted) v.muted = true;
+      } else if (!v.__main) {
+        v.__main = true;       // chi bat tieng 1 lan luc nhan ra phim that, sau do de nguoi dung tu chinh
+        v.muted = false;
+        if (v.volume === 0) v.volume = 1;
+      }
+    } catch(e){}
+  }
+  try {
+    var op = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function(){ applyMute(this); return op.apply(this, arguments); };
+  } catch(e){}
+  ['play','playing','loadstart','loadedmetadata','durationchange','emptied','volumechange'].forEach(function(n){
+    document.addEventListener(n, function(e){ if (e.target && e.target.tagName && /^(VIDEO|AUDIO)$/.test(e.target.tagName)) applyMute(e.target); }, true);
+  });
+  try {
+    new MutationObserver(function(ms){
+      for (var i = 0; i < ms.length; i++) {
+        var ns = ms[i].addedNodes;
+        for (var k = 0; k < ns.length; k++) {
+          var n = ns[k];
+          if (!n || n.nodeType !== 1) continue;
+          if (/^(VIDEO|AUDIO)$/.test(n.tagName)) applyMute(n);
+          else if (n.querySelectorAll) { var l = n.querySelectorAll('video,audio'); for (var q = 0; q < l.length; q++) applyMute(l[q]); }
+        }
+      }
+    }).observe(document.documentElement, {childList: true, subtree: true});
+  } catch(e){}
+  // Khong cho trang tu dieu huong khung tren cung (redirect quang cao)
+  try { window.addEventListener('beforeunload', function(e){}, true); } catch(e){}
   document.addEventListener('click', function(e){
     var a = e.target && e.target.closest ? e.target.closest('a[target=_blank]') : null;
     if (a) { e.preventDefault(); }
@@ -22,7 +82,7 @@
     }
     if (vs.length && Date.now() - apClick > 2000) {
       var bs = document.querySelectorAll(playSel);
-      for (var m = 0; m < bs.length; m++) { if (visible(bs[m])) { try { bs[m].click(); } catch(e){} apClick = Date.now(); break; } }
+      for (var m = 0; m < bs.length; m++) { if (visible(bs[m])) { ownClickEl(bs[m]); apClick = Date.now(); break; } }
     }
   }
 
@@ -120,6 +180,7 @@
     var body = document.body; if (!body) return;
     var txt = body.innerText || '';
     var inAd = adRe.test(txt);
+    adTextNow = inAd;
     // Bang thong bao "Chua tai duoc quang cao" cua trang: an di (va bam "Dong thong bao") roi phat tiep
     var g = document.getElementById('stream-guard-message');
     if (g) {
@@ -141,26 +202,28 @@
       var el = els[i];
       if (el.children.length > 2) continue;
       var t = (el.innerText || el.textContent || '');
-      if (t.length < 40 && (skipRe.test(t) || /Bỏ qua/i.test(t) && !/sau\s*\d/i.test(t)) && visible(el)) { try { el.click(); } catch(e){} }
+      if (t.length < 40 && (skipRe.test(t) || /Bỏ qua/i.test(t) && !/sau\s*\d/i.test(t)) && visible(el)) { ownClickEl(el); }
     }
-    var vs = document.querySelectorAll('video');
+    var vs = document.querySelectorAll('video,audio');
     for (var j = 0; j < vs.length; j++) {
       var v = vs[j];
       try {
         if (inAd) {
           if (!v.__adT) v.__adT = Date.now();
           if (Date.now() - v.__adT < 3000) {
-            // toi da 3 giay: tat tieng, tua nhanh, nhay toi cuoi quang cao
-            v.__sped = true; v.muted = true; v.playbackRate = 16;
+            // toi da 3 giay: tua nhanh, nhay toi cuoi quang cao (tieng da bi tat o applyMute)
+            v.__sped = true; v.playbackRate = 16;
             if (isFinite(v.duration) && v.duration > 0 && v.duration < 400) v.currentTime = v.duration;
           } else if (v.__sped) {
-            v.__sped = false; v.playbackRate = 1; v.muted = false;
+            v.__sped = false; v.playbackRate = 1;
           }
         } else {
           v.__adT = 0;
-          if (v.__sped) { v.__sped = false; v.playbackRate = 1; v.muted = false; }
+          if (v.__sped) { v.__sped = false; v.playbackRate = 1; }
         }
       } catch(e){}
+      // Quang cao: tat tieng. Het quang cao va la phim that: bat tieng lai
+      applyMute(v);
     }
   }
   setInterval(tick, 300);

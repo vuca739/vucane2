@@ -38,6 +38,8 @@ class WebPlayerActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
     private lateinit var bar: LinearLayout
+    private lateinit var cover: FrameLayout
+    private var coverGone = false
     private val hosts: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet<String>())
     private val handler = Handler(Looper.getMainLooper())
     private var ticks = 0
@@ -78,6 +80,8 @@ class WebPlayerActivity : AppCompatActivity() {
                         goNext()
                     }
                     "hosts" -> if (value.isNotEmpty()) hosts.add(value)
+                    // Phim thật đã chạy (không còn quảng cáo) -> bỏ lớp che
+                    "played" -> hideCover()
                 }
             }
         }
@@ -121,6 +125,7 @@ class WebPlayerActivity : AppCompatActivity() {
                 if (view == null) return
                 customView = view
                 customCallback = callback
+                hideCover()
                 web.visibility = View.GONE
                 bar.visibility = View.GONE
                 root.addView(view, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -135,7 +140,7 @@ class WebPlayerActivity : AppCompatActivity() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val h = request?.url?.host
                 if (h != null) hosts.add(h)
-                if (AdBlock.isBlocked(h)) {
+                if (AdBlock.isBlocked(h) || AdBlock.isBlockedUrl(request?.url?.toString())) {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 return null
@@ -144,7 +149,7 @@ class WebPlayerActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 if (request == null) return true
                 val u = request.url
-                if (AdBlock.isBlocked(u.host)) return true
+                if (AdBlock.isBlocked(u.host) || AdBlock.isBlockedUrl(u.toString())) return true
                 // Trang chỉ nên ở yên: chặn mọi lần chuyển trang cấp cao nhất (quảng cáo redirect)
                 if (request.isForMainFrame) return true
                 val sc = u.scheme ?: ""
@@ -161,6 +166,18 @@ class WebPlayerActivity : AppCompatActivity() {
             }
         }
         root.addView(web, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        // Lớp che đen: trang embed tải & chạy quảng cáo ở phía sau, người xem không thấy gì
+        // cho tới khi phim thật bắt đầu chạy (hoặc quá 15 giây / chạm vào để hiện ngay)
+        cover = FrameLayout(this)
+        cover.setBackgroundColor(Color.BLACK)
+        cover.isClickable = true
+        val coverText = label("Đang tải trình phát…\nĐã chặn quảng cáo\n\n(chạm để hiện ngay)", 13f, Colors.SUB)
+        coverText.gravity = Gravity.CENTER
+        cover.addView(coverText, FrameLayout.LayoutParams(MATCH, MATCH))
+        cover.setOnClickListener { hideCover() }
+        root.addView(cover, FrameLayout.LayoutParams(MATCH, MATCH))
+        handler.postDelayed({ hideCover() }, 15000)
 
         // Thanh công cụ phía trên
         bar = LinearLayout(this)
@@ -196,6 +213,12 @@ class WebPlayerActivity : AppCompatActivity() {
         b.setPadding(dp(10), dp(8), dp(10), dp(8))
         b.setOnClickListener { onClick() }
         return b
+    }
+
+    private fun hideCover() {
+        if (coverGone) return
+        coverGone = true
+        cover.visibility = View.GONE
     }
 
     private fun goNext() {

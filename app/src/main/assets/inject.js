@@ -79,7 +79,11 @@
   });
   document.addEventListener('playing', function(e){
     var v = e.target;
-    if (v && v.tagName === 'VIDEO' && isMain(v)) autoDone = true;
+    if (v && v.tagName === 'VIDEO' && isMain(v)) {
+      autoDone = true;
+      // Bao app bo lop che den ngay (cho 0.3s de khung xam kip bien mat)
+      setTimeout(function(){ if (!playedSent) { playedSent = true; postMsg('played', 'played'); } }, 300);
+    }
   }, true);
   var playSel = '.jw-icon-display,.vjs-big-play-button,.plyr__control--overlaid,.play-btn,.btn-play,.fp-play,.jw-display-icon-container,[aria-label="Play"],[aria-label="Phát"],[title="Play"]';
   function autoplay(inAd){

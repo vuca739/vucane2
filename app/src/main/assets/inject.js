@@ -130,14 +130,6 @@
     }
     return box;
   }
-  var loaderRe = /^\s*(đang tải|dang tai|loading)\s*\.{0,3}\s*$/i;
-  function hideLoader(el){
-    var box = el, t = (el.textContent || '').trim();
-    while (box.parentElement && box.parentElement !== document.body && box.parentElement !== document.documentElement &&
-           (box.parentElement.textContent || '').trim() === t && !hasPlayer(box.parentElement)) box = box.parentElement;
-    box.style.setProperty('opacity', '0', 'important');
-    box.style.setProperty('pointer-events', 'none', 'important');
-  }
   function kickPlay(){
     if (autoDone) return;
     try { var j = window.jwplayer && window.jwplayer(); if (j && j.getState) { var s = j.getState(); if (s === 'paused' || s === 'idle') j.play(true); } } catch(e){}
@@ -170,7 +162,6 @@
     var g = n.querySelector ? n.querySelector('#stream-guard-message') : null;
     if (g) { dismissNotice(g); return; }
     var tc = n.textContent || '';
-    if (tc.length < 30 && loaderRe.test(tc) && !hasPlayer(n)) { hideLoader(n); return; }
     if (tc.length < 400 && noticeRe.test(tc) && !hasPlayer(n) && n.tagName !== 'SCRIPT' && n.tagName !== 'STYLE') dismissNotice(n);
   }
   var guardCss = false;
@@ -181,7 +172,9 @@
       if (!par) return;
       var st0 = document.createElement('style');
       st0.textContent = '#stream-guard-message{display:none!important}*:has(>#stream-guard-message){display:none!important}' +
-        '.jw-display-icon-container,.jw-icon-display,.jw-display .jw-icon,.jw-preview,.jw-spinner,.jw-svg-icon-buffer{opacity:0!important}';
+        // Chi bo lop nen xam/mo phu len video; GIU nguyen icon Play/Pause, chu "Dang tai", thanh dieu khien
+        '.jw-controls,.jw-controls-backdrop,.jw-preview,.jw-display{background:transparent!important;background-image:none!important}' +
+        '.jwplayer,.jw-wrapper,.jw-media{background-color:#000!important}';
       par.appendChild(st0);
       guardCss = true;
     } catch(e){}
@@ -280,7 +273,6 @@
       var el = els[i];
       if (el.children.length > 2) continue;
       var t = (el.innerText || el.textContent || '');
-      if (t.length < 30 && loaderRe.test(t) && !el.__ld && !hasPlayer(el)) { el.__ld = 1; hideLoader(el); }
       if (t.length < 40 && (skipRe.test(t) || /Bỏ qua/i.test(t) && !/sau\s*\d/i.test(t)) && visible(el)) { ownClickEl(el); }
     }
     var vs = document.querySelectorAll('video,audio');

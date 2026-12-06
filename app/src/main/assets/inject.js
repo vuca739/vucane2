@@ -79,11 +79,7 @@
   });
   document.addEventListener('playing', function(e){
     var v = e.target;
-    if (v && v.tagName === 'VIDEO' && isMain(v)) {
-      autoDone = true;
-      // Bao app bo lop che den ngay (cho 0.3s de khung xam kip bien mat)
-      setTimeout(function(){ if (!playedSent) { playedSent = true; postMsg('played', 'played'); } }, 300);
-    }
+    if (v && v.tagName === 'VIDEO' && isMain(v)) autoDone = true;
   }, true);
   var playSel = '.jw-icon-display,.vjs-big-play-button,.plyr__control--overlaid,.play-btn,.btn-play,.fp-play,.jw-display-icon-container,[aria-label="Play"],[aria-label="Phát"],[title="Play"]';
   function autoplay(inAd){
@@ -105,7 +101,7 @@
   function gesturePlay(){
     try {
       var v = document.querySelector('video');
-      if (v && !v.paused && isFinite(v.duration) && v.duration > 240) {
+      if (v && !v.paused && isFinite(v.duration) && v.duration > 240 && v.currentTime > 1.2 && v.readyState >= 3) {
         if (!playedSent) { playedSent = true; window.webkit.messageHandlers.played.postMessage('played'); }
         return;
       }
@@ -300,6 +296,14 @@
     var g = document.getElementById('stream-guard-message');
     if (g) dismissNotice(g);
     if (Date.now() - apBoot < 90000) killPoster();
+    // Bao app bo lop che den: CHI khi phim that da chay that su (qua ~1.2 giay, co du lieu), de khung xam kip bien mat
+    if (!playedSent) {
+      var mv = document.querySelector('video');
+      if (mv && !mv.paused && isFinite(mv.duration) && mv.duration > 240 && mv.currentTime > 1.2 && mv.readyState >= 3) {
+        playedSent = true;
+        setTimeout(function(){ postMsg('played', 'played'); }, 250);
+      }
+    }
     autoplay(inAd);
     jwTick(inAd);
     endPoll();

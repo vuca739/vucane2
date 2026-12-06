@@ -85,7 +85,7 @@ class WebPlayerActivity : AppCompatActivity() {
                     }
                     "hosts" -> if (value.isNotEmpty()) hosts.add(value)
                     // Phim thật đã chạy (không còn quảng cáo) -> bỏ lớp che
-                    "played" -> hideCover()
+                    "played" -> { hideCover(); handler.removeCallbacks(tickRunnable) }
                 }
             }
         }

@@ -71,9 +71,19 @@
   function visible(el){ var r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
   // Tu dong phat phim (toi da 20 giay dau sau khi mo trang), khong ep phat lai neu nguoi dung tam dung
   var apT0 = Date.now(), apDone = false, apClick = 0;
+  // Khi phim that da chay hoac nguoi dung da cham/bam vao player: NGUNG moi lenh tu dong phat,
+  // de nguoi dung pause duoc ma khong bi tu bat lai.
+  var autoDone = false;
+  ['pointerdown','touchstart','mousedown','keydown'].forEach(function(n){
+    document.addEventListener(n, function(e){ if (e.isTrusted) autoDone = true; }, true);
+  });
+  document.addEventListener('playing', function(e){
+    var v = e.target;
+    if (v && v.tagName === 'VIDEO' && isMain(v)) autoDone = true;
+  }, true);
   var playSel = '.jw-icon-display,.vjs-big-play-button,.plyr__control--overlaid,.play-btn,.btn-play,.fp-play,.jw-display-icon-container,[aria-label="Play"],[aria-label="Phát"],[title="Play"]';
   function autoplay(inAd){
-    if (apDone || inAd || Date.now() - apT0 > 20000) return;
+    if (autoDone || apDone || inAd || Date.now() - apT0 > 20000) return;
     var vs = document.querySelectorAll('video'), playing = false;
     for (var k = 0; k < vs.length; k++) { if (!vs[k].paused && vs[k].currentTime > 0) playing = true; }
     if (playing) { apDone = true; return; }
@@ -95,6 +105,7 @@
         if (!playedSent) { playedSent = true; window.webkit.messageHandlers.played.postMessage('played'); }
         return;
       }
+      if (autoDone) return;
       var j = window.jwplayer && window.jwplayer();
       var st = (j && j.getState) ? j.getState() : '';
       if (j && (st === 'paused' || st === 'idle')) { j.play(true); }
@@ -120,6 +131,7 @@
     return box;
   }
   function kickPlay(){
+    if (autoDone) return;
     try { var j = window.jwplayer && window.jwplayer(); if (j && j.getState) { var s = j.getState(); if (s === 'paused' || s === 'idle') j.play(true); } } catch(e){}
     try { var vs = document.querySelectorAll('video'); for (var i = 0; i < vs.length; i++) { if (vs[i].paused) { var pr = vs[i].play(); if (pr && pr.catch) pr.catch(function(){}); } } } catch(e){}
   }
@@ -189,7 +201,7 @@
       if (!jwReg && jw.on) { jwReg = true; jw.on('complete', function(){ sendEnded(); }); try { jw.on('playAttemptFailed', function(e){ window.__perr = 'jwfail:' + (e && (e.reason || e.error && e.error.message) || ''); }); jw.on('error', function(e){ window.__perr = 'jwerr:' + (e && e.message || ''); }); } catch(e2){} }
       var st = jw.getState();
       if (inAd && jw.skipAd) { try { jw.skipAd(); } catch(e){} }
-      if (Date.now() - apT0 < 30000 && (st === 'idle' || st === 'paused') && Date.now() - jwT > 1500) {
+      if (!autoDone && Date.now() - apT0 < 30000 && (st === 'idle' || st === 'paused') && Date.now() - jwT > 1500) {
         jwT = Date.now(); jw.play(true);
       }
     } catch(e){}

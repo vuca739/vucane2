@@ -141,7 +141,7 @@ class WebPlayerActivity : AppCompatActivity() {
                 val h = request?.url?.host
                 if (h != null) hosts.add(h)
                 if (AdBlock.isBlocked(h) || AdBlock.isBlockedUrl(request?.url?.toString())) {
-                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    return AdBlock.blockedResponse(request?.url?.toString())
                 }
                 return null
             }

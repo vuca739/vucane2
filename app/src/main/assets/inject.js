@@ -56,7 +56,7 @@
           else if (n.querySelectorAll) { var l = n.querySelectorAll('video,audio'); for (var q = 0; q < l.length; q++) applyMute(l[q]); }
         }
       }
-    }).observe(document.documentElement, {childList: true, subtree: true});
+    }).observe(document, {childList: true, subtree: true});
   } catch(e){}
   // Khong cho trang tu dieu huong khung tren cung (redirect quang cao)
   try { window.addEventListener('beforeunload', function(e){}, true); } catch(e){}
@@ -103,26 +103,77 @@
   }
   window.addEventListener('message', function(e){ if (e.data === '__plplay') gesturePlay(); });
 
-  // Bang "khong tai duoc quang cao": an ngay khi vua xuat hien (truoc khi ve len man hinh) de khong bi nhay
-  function hideGuard(){
-    var g = document.getElementById('stream-guard-message');
-    if (!g) return false;
-    var box = g, n = 0;
+  // ===== BANG THONG BAO "khong tai duoc quang cao / dong thong bao" =====
+  // Muc tieu: an NGAY khi node vua duoc chen vao DOM (MutationObserver chay truoc luc ve),
+  // dong thoi bam nut "dong thong bao" (bam duoc ca khi da display:none) de trang tiep tuc phat.
+  var noticeRe = /(đóng\s*(bảng\s*)?thông báo|dong\s*(bang\s*)?thong bao|không tải được quảng cáo|chưa tải được quảng cáo|khong tai duoc quang cao|chua tai duoc quang cao|ad\s*-?block|tắt chặn quảng cáo|tat chan quang cao)/i;
+  var closeBtnRe = /^\s*(đóng\s*(bảng\s*)?(thông báo)?|dong\s*(bang\s*)?(thong bao)?|close|đã hiểu|da hieu|bỏ qua|bo qua|skip)\s*$/i;
+  function hasPlayer(el){ try { return !!el.querySelector('video,.jwplayer,.jw-wrapper,.jw-media'); } catch(e){ return false; } }
+  function noticeBox(el){
+    var box = el, n = 0;
     while (box.parentElement && n < 8) {
-      var cs = window.getComputedStyle(box.parentElement);
-      box = box.parentElement; n++;
-      var r = box.getBoundingClientRect();
-      if ((cs.position === 'fixed' || cs.position === 'absolute') && r.width >= window.innerWidth * 0.8 && r.height >= window.innerHeight * 0.8) break;
+      var p = box.parentElement;
+      if (p === document.body || p === document.documentElement || hasPlayer(p)) break;
+      if ((p.textContent || '').length > 600) break;
+      box = p; n++;
     }
-    if (box !== document.body && box !== document.documentElement) box.style.setProperty('display', 'none', 'important');
+    return box;
+  }
+  function kickPlay(){
+    try { var j = window.jwplayer && window.jwplayer(); if (j && j.getState) { var s = j.getState(); if (s === 'paused' || s === 'idle') j.play(true); } } catch(e){}
+    try { var vs = document.querySelectorAll('video'); for (var i = 0; i < vs.length; i++) { if (vs[i].paused) { var pr = vs[i].play(); if (pr && pr.catch) pr.catch(function(){}); } } } catch(e){}
+  }
+  function dismissNotice(el){
+    var box = noticeBox(el);
+    if (box === document.body || box === document.documentElement) return false;
+    box.style.setProperty('display', 'none', 'important');
+    box.style.setProperty('visibility', 'hidden', 'important');
+    box.style.setProperty('pointer-events', 'none', 'important');
+    box.__dis = (box.__dis || 0) + 1;
+    if (box.__dis <= 8) {
+      var cands = box.querySelectorAll('button,a,div,span,[role=button],[class*=close],[id*=close],[aria-label*=lose]');
+      for (var i = 0; i < cands.length; i++) {
+        var b = cands[i];
+        if (b.children.length > 2) continue;
+        var t = (b.textContent || '').trim();
+        if ((t.length < 40 && closeBtnRe.test(t)) || (!t && /close/i.test((b.className || '') + (b.id || '')))) ownClickEl(b);
+      }
+      if (box.__dis === 1) ownClickEl(box);
+      setTimeout(kickPlay, 30); setTimeout(kickPlay, 400);
+    }
+    apT0 = Date.now();
     return true;
   }
+  function scanNode(n){
+    if (!n || n.nodeType !== 1) return;
+    if (n.id === 'stream-guard-message') { dismissNotice(n); return; }
+    var g = n.querySelector ? n.querySelector('#stream-guard-message') : null;
+    if (g) { dismissNotice(g); return; }
+    var tc = n.textContent || '';
+    if (tc.length < 400 && noticeRe.test(tc) && !hasPlayer(n) && n.tagName !== 'SCRIPT' && n.tagName !== 'STYLE') dismissNotice(n);
+  }
+  var guardCss = false;
+  function ensureGuardCss(){
+    if (guardCss) return;
+    try {
+      var par = document.head || document.documentElement;
+      if (!par) return;
+      var st0 = document.createElement('style');
+      st0.textContent = '#stream-guard-message{display:none!important}*:has(>#stream-guard-message){display:none!important}';
+      par.appendChild(st0);
+      guardCss = true;
+    } catch(e){}
+  }
+  ensureGuardCss();
   try {
-    var st0 = document.createElement('style');
-    st0.textContent = '#stream-guard-message{display:none!important}*:has(>#stream-guard-message){display:none!important}';
-    (document.head || document.documentElement).appendChild(st0);
-    new MutationObserver(function(){ if (hideGuard()) apT0 = Date.now(); })
-      .observe(document.documentElement, {childList: true, subtree: true});
+    // Quan sat truc tiep `document` (luc document-start documentElement co the chua ton tai)
+    new MutationObserver(function(ms){
+      ensureGuardCss();
+      for (var i = 0; i < ms.length; i++) {
+        var ns = ms[i].addedNodes;
+        for (var k = 0; k < ns.length; k++) scanNode(ns[k]);
+      }
+    }).observe(document, {childList: true, subtree: true});
   } catch(e){}
 
   // JW Player: dieu khien bang API cua no (phat, bo qua quang cao, bao het tap)
@@ -181,19 +232,9 @@
     var txt = body.innerText || '';
     var inAd = adRe.test(txt);
     adTextNow = inAd;
-    // Bang thong bao "Chua tai duoc quang cao" cua trang: an di (va bam "Dong thong bao") roi phat tiep
+    // Bang thong bao "Chua tai duoc quang cao" cua trang: an di + bam "Dong thong bao" roi phat tiep
     var g = document.getElementById('stream-guard-message');
-    if (g) {
-      var box = g, n = 0;
-      while (box.parentElement && n < 8) {
-        var cs = window.getComputedStyle(box.parentElement);
-        box = box.parentElement; n++;
-        var r = box.getBoundingClientRect();
-        if ((cs.position === 'fixed' || cs.position === 'absolute') && r.width >= window.innerWidth * 0.8 && r.height >= window.innerHeight * 0.8) break;
-      }
-      if (box !== document.body && box !== document.documentElement) box.style.setProperty('display', 'none', 'important');
-      apT0 = Date.now();
-    }
+    if (g) dismissNotice(g);
     autoplay(inAd);
     jwTick(inAd);
     endPoll();

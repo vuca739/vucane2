@@ -26,6 +26,10 @@ class PosterCell(ctx: Context) : LinearLayout(ctx) {
     private val title = ctx.label("", 12f, Colors.TEXT)
     private val badge = ctx.label("", 10f, Colors.BG, true)
     private val watched = ctx.label("Đã xem", 10f, Colors.TEXT, true)
+    private val resume = ctx.label("", 10.5f, Colors.ACCENT, true)
+
+    /** true (ở mục lịch sử): hiện dưới tên phim dòng "Tập N + phút đang xem / tổng" */
+    var showResume = false
 
     init {
         orientation = LinearLayout.VERTICAL
@@ -57,6 +61,10 @@ class PosterCell(ctx: Context) : LinearLayout(ctx) {
         title.ellipsize = android.text.TextUtils.TruncateAt.END
         title.setPadding(0, ctx.dp(4), 0, 0)
         addView(title, LinearLayout.LayoutParams(MATCH, WRAP))
+        resume.maxLines = 2
+        resume.ellipsize = android.text.TextUtils.TruncateAt.END
+        resume.visibility = View.GONE
+        addView(resume, LinearLayout.LayoutParams(MATCH, WRAP))
     }
 
     fun set(f: Film) {
@@ -64,7 +72,19 @@ class PosterCell(ctx: Context) : LinearLayout(ctx) {
         val b = if (f.current.isNotEmpty()) f.current else f.quality
         badge.text = b
         badge.visibility = if (b.isEmpty()) View.GONE else View.VISIBLE
-        if (Settings.hasWatched(f.slug)) {
+        resume.visibility = View.GONE
+        if (showResume && Settings.hasWatched(f.slug)) {
+            // Lịch sử: "Xem đến Tập 3" + "12:30 / 45:00" (hoặc "Đã xem xong" khi hết tập)
+            val lp = Settings.lastProgress(f.slug)
+            val ep = if (lp != null && lp.epName.isNotEmpty()) lp.epName else ""
+            resume.text = when {
+                lp == null -> "Đã xem"
+                lp.pos > 0 -> "Xem đến " + ep + "\n" + fmtTime(lp.pos) + (if (lp.dur > 0) " / " + fmtTime(lp.dur) else "")
+                else -> "Đã xem xong" + (if (ep.isNotEmpty()) "\n" + ep else "")
+            }
+            resume.visibility = View.VISIBLE
+            watched.visibility = View.GONE
+        } else if (Settings.hasWatched(f.slug)) {
             // Hiện tập + thời điểm xem dở nếu có, ví dụ "Tập 3 • 12:30"
             val lp = Settings.lastProgress(f.slug)
             watched.text = if (lp != null && lp.pos > 0) {
@@ -86,6 +106,8 @@ class PosterAdapter(
 
     class VH(val cell: PosterCell) : RecyclerView.ViewHolder(cell)
 
+    var showResume = false
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val c = PosterCell(parent.context)
         c.layoutParams = if (carousel) RecyclerView.LayoutParams(parent.context.dp(116), WRAP)
@@ -97,6 +119,7 @@ class PosterAdapter(
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val f = items[position]
+        holder.cell.showResume = showResume
         holder.cell.set(f)
         holder.cell.setOnClickListener { onSelect(f) }
     }
@@ -114,6 +137,11 @@ class FilmGridView(ctx: Context) : FrameLayout(ctx) {
     private val status = ctx.label("", 14f, Colors.SUB)
     private val adapter = PosterAdapter(films, false) { f -> onSelect?.invoke(f) }
     private val lm = GridLayoutManager(ctx, spanFor())
+
+    /** Hiện "xem đến tập/phút" dưới mỗi phim (dùng cho lịch sử) */
+    var showResume: Boolean
+        get() = adapter.showResume
+        set(v) { adapter.showResume = v }
 
     init {
         rv.layoutManager = lm

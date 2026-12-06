@@ -135,7 +135,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 val fb = fallback
                 if (fb != null) {
-                    EpisodePlayer.launchWeb(this@PlayerActivity, fb, title, this@PlayerActivity)
+                    EpisodePlayer.launchWeb(this@PlayerActivity, fb, title, this@PlayerActivity, filmSlug, epSlug, epName)
                 } else {
                     Toast.makeText(this@PlayerActivity, "Không phát được video", Toast.LENGTH_SHORT).show()
                 }

@@ -207,6 +207,21 @@
     } catch(e){}
   }
 
+  // Bao vi tri dang xem (giay|tong giay) ve app de luu vao lich su: moi 5 giay + khi pause/ket thuc
+  function reportProgress(v){
+    try {
+      if (v && v.tagName === 'VIDEO' && isFinite(v.duration) && v.duration > 240 && v.currentTime > 0)
+        postMsg('progress', Math.floor(v.currentTime) + '|' + Math.floor(v.duration));
+    } catch(e){}
+  }
+  setInterval(function(){
+    var vs = document.querySelectorAll('video');
+    for (var i = 0; i < vs.length; i++) { if (!vs[i].paused) { reportProgress(vs[i]); break; } }
+  }, 5000);
+  ['pause','ended'].forEach(function(n){
+    document.addEventListener(n, function(e){ reportProgress(e.target); }, true);
+  });
+
   // Het tap: video dai (>4 phut) ket thuc -> bao app mo tap ke tiep
   document.addEventListener('ended', function(e){
     var v = e.target;

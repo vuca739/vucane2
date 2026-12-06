@@ -53,6 +53,9 @@ class WebPlayerActivity : AppCompatActivity() {
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private var embedUrl = ""
+    private var filmSlug = ""
+    private var epSlug = ""
+    private var epName = ""
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -71,7 +74,7 @@ class WebPlayerActivity : AppCompatActivity() {
 
         // Cầu nối: window.webkit.messageHandlers.X.postMessage(v) -> PLBridge.post('X', v)
         private const val SHIM =
-            "(function(){try{if(!window.webkit){window.webkit={messageHandlers:{}};}['ended','hosts','played'].forEach(function(n){window.webkit.messageHandlers[n]={postMessage:function(v){try{PLBridge.post(n,String(v));}catch(e){}}};});}catch(e){}})();\n"
+            "(function(){try{if(!window.webkit){window.webkit={messageHandlers:{}};}['ended','hosts','played','progress'].forEach(function(n){window.webkit.messageHandlers[n]={postMessage:function(v){try{PLBridge.post(n,String(v));}catch(e){}}};});}catch(e){}})();\n"
     }
 
     inner class Bridge {
@@ -84,6 +87,8 @@ class WebPlayerActivity : AppCompatActivity() {
                         goNext()
                     }
                     "hosts" -> if (value.isNotEmpty()) hosts.add(value)
+                    // Vị trí đang xem (giây|tổng giây) -> lưu vào lịch sử
+                    "progress" -> saveWebProgress(value)
                     // Phim thật đã chạy (không còn quảng cáo) -> bỏ lớp che
                     "played" -> { hideCover(); handler.removeCallbacks(tickRunnable) }
                 }
@@ -94,6 +99,9 @@ class WebPlayerActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         embedUrl = intent.getStringExtra("url") ?: ""
+        filmSlug = intent.getStringExtra("filmSlug") ?: ""
+        epSlug = intent.getStringExtra("epSlug") ?: ""
+        epName = intent.getStringExtra("epName") ?: ""
         val title = intent.getStringExtra("title") ?: ""
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -218,6 +226,17 @@ class WebPlayerActivity : AppCompatActivity() {
         b.setPadding(dp(10), dp(8), dp(10), dp(8))
         b.setOnClickListener { onClick() }
         return b
+    }
+
+    /** value = "giây đang xem|tổng giây". Xem gần hết (>=95%) thì coi như xong, đặt về 0 (giống trình phát native). */
+    private fun saveWebProgress(value: String) {
+        if (filmSlug.isEmpty() || epSlug.isEmpty()) return
+        val parts = value.split("|")
+        if (parts.size != 2) return
+        val pos = (parts[0].toLongOrNull() ?: return) * 1000L
+        val dur = (parts[1].toLongOrNull() ?: return) * 1000L
+        if (dur <= 0) return
+        Settings.saveProgress(filmSlug, epSlug, epName, if (pos >= dur * 0.95) 0L else pos, dur)
     }
 
     private fun hideCover() {

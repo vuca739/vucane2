@@ -94,7 +94,7 @@ object EpisodePlayer {
             if (m3u8 != null) {
                 launchStream(host, m3u8, originOf(ep.embed), title, true, ep.embed, closeAfter, filmSlug, ep.slug, ep.name)
             } else {
-                launchWeb(host, ep.embed, title, closeAfter)
+                launchWeb(host, ep.embed, title, closeAfter, filmSlug, ep.slug, ep.name)
             }
         }
     }
@@ -117,10 +117,16 @@ object EpisodePlayer {
         closeAfter?.finish()
     }
 
-    fun launchWeb(host: Activity, embed: String, title: String, closeAfter: Activity?) {
+    fun launchWeb(
+        host: Activity, embed: String, title: String, closeAfter: Activity?,
+        filmSlug: String = "", epSlug: String = "", epName: String = ""
+    ) {
         val i = Intent(host, WebPlayerActivity::class.java)
         i.putExtra("url", embed)
         i.putExtra("title", title)
+        i.putExtra("filmSlug", filmSlug)
+        i.putExtra("epSlug", epSlug)
+        i.putExtra("epName", epName)
         host.startActivity(i)
         closeAfter?.finish()
     }

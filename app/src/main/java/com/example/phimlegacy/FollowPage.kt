@@ -57,6 +57,7 @@ class FollowPage(ctx: Context) : TabPage(ctx) {
         }
         grid.films.clear()
         grid.films.addAll(if (mode == 0) Settings.follows() else Settings.history())
+        grid.showResume = (mode == 1)
         grid.notifyChanged()
         grid.showStatus(if (grid.films.isEmpty()) "Chưa có phim nào" else null)
     }

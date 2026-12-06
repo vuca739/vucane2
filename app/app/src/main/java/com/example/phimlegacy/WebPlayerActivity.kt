@@ -180,12 +180,9 @@ class WebPlayerActivity : AppCompatActivity() {
         }
         root.addView(web, FrameLayout.LayoutParams(MATCH, MATCH))
 
-        // Lớp che đen TRƠN (không chữ): che khung xám/hình méo lúc player mới tải, chỉ vài giây đầu.
-        // Tự bỏ ngay khi phim thật bắt đầu chạy (inject.js báo "played"), tối đa 6 giây.
+        // Không dùng lớp che đen nữa (không có tác dụng với khung xám lúc đầu)
         cover = FrameLayout(this)
-        cover.setBackgroundColor(Color.BLACK)
-        root.addView(cover, FrameLayout.LayoutParams(MATCH, MATCH))
-        handler.postDelayed({ hideCover() }, 6000)
+        coverGone = true
 
         // Thanh công cụ phía trên
         bar = LinearLayout(this)

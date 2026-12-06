@@ -172,7 +172,7 @@ class ListActivity : AppCompatActivity() {
                 dbg = "\n\n[chẩn đoán] web: $q • trang $next • ${Api.lastWebInfo} • khớp ${films.size}"
                 val newSlugs = slugs.filter { webSeen.add(it) }
                 // Hết danh sách: trang rỗng, đã tới trang cuối, hoặc web trả lại đúng các phim đã có (trang vượt quá cuối)
-                if (slugs.isEmpty() || newSlugs.isEmpty() || (total > 0 && next >= total)) webDone = true
+                if (slugs.isEmpty() || newSlugs.isEmpty()) webDone = true
                 val have = HashSet<String>()
                 for (f in grid.films) have.add(f.slug)
                 var added = 0
@@ -181,9 +181,9 @@ class ListActivity : AppCompatActivity() {
                     if (have.add(f.slug)) { grid.films.add(f); added++ }
                 }
                 grid.notifyChanged()
-                if (added == 0 && !webDone && hops < 40) {
+                if (added < 6 && !webDone && hops < 40) {
                     loadWeb(hops + 1) // trang này không có phim khớp: lấy tiếp để màn hình không bị trống
-                } else if (grid.films.isEmpty()) {
+                } else if (grid.films.isEmpty() && webDone) {
                     grid.showStatus(emptyText + dbg)
                 } else {
                     grid.showStatus(null)

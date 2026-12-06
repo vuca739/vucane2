@@ -211,11 +211,7 @@
       var par = document.head || document.documentElement;
       if (!par) return;
       var st0 = document.createElement('style');
-      st0.textContent = '#stream-guard-message{display:none!important}*:has(>#stream-guard-message){display:none!important}' +
-        // Chi bo lop nen xam/mo phu len video; GIU nguyen icon Play/Pause, chu "Dang tai", thanh dieu khien
-        '.jw-controls,.jw-controls-backdrop,.jw-preview,.jw-display,.jw-display-icon-container{background:transparent!important;background-image:none!important}' +
-        '.jw-preview{display:none!important}' +
-        '.jwplayer,.jw-wrapper,.jw-media{background-color:#000!important}';
+      st0.textContent = '#stream-guard-message{display:none!important}*:has(>#stream-guard-message){display:none!important}';
       par.appendChild(st0);
       guardCss = true;
     } catch(e){}
@@ -315,7 +311,6 @@
     // Bang thong bao "Chua tai duoc quang cao" cua trang: an di + bam "Dong thong bao" roi phat tiep
     var g = document.getElementById('stream-guard-message');
     if (g) dismissNotice(g);
-    if (Date.now() - apBoot < 90000) killPoster();
     // Bao app bo lop che den: CHI khi phim that da chay that su (qua ~1.2 giay, co du lieu), de khung xam kip bien mat
     if (!playedSent) {
       var mv = document.querySelector('video');

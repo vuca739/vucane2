@@ -152,6 +152,9 @@ class FilmGridView(ctx: Context) : FrameLayout(ctx) {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                 if (dy > 0 && lm.findLastVisibleItemPosition() >= adapter.itemCount - 6) onLoadMore?.invoke()
             }
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (!recyclerView.canScrollVertically(1)) onLoadMore?.invoke()
+            }
         })
         swipe.setColorSchemeColors(Colors.ACCENT)
         swipe.setProgressBackgroundColorSchemeColor(Colors.SURFACE)

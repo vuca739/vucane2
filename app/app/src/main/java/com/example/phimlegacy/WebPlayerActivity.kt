@@ -251,11 +251,11 @@ class WebPlayerActivity : AppCompatActivity() {
     private fun showHosts() {
         val list = synchronized(hosts) { hosts.toList() }
         val reqs = synchronized(reqLog) { reqLog.toList() }
-        val text = (if (list.isEmpty()) "(chưa có)" else list.joinToString("\n")) + "\n\n--- yêu cầu ---\n" + reqs.joinToString("\n")
+        val text = "--- YÊU CẦU (bản v3, " + reqs.size + " dòng) ---\n" + reqs.joinToString("\n") + "\n\n--- HOST ---\n" + (if (list.isEmpty()) "(chưa có)" else list.joinToString("\n"))
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("hosts", text))
         AlertDialog.Builder(this)
-            .setTitle("Các host đã tải (đã copy)")
+            .setTitle("Hosts v3 (đã copy)")
             .setMessage(text)
             .setPositiveButton("OK", null)
             .show()

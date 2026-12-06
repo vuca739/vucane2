@@ -170,24 +170,6 @@
     } catch(e){}
     return false;
   }
-  // Nhat ky dien bien 12 giay dau (chi ghi khi thay doi) -> xem trong nut Hosts de biet khung xam xuat hien luc nao
-  var tlLast = '';
-  setInterval(function(){
-    if (Date.now() - apBoot > 12000) return;
-    try {
-      var j = window.jwplayer && window.jwplayer(), st = (j && j.getState) ? j.getState() : '-';
-      var v = document.querySelector('video');
-      var stk = document.elementsFromPoint(window.innerWidth / 2, window.innerHeight / 2), ss = [];
-      for (var q = 0; q < stk.length && q < 6; q++) {
-        var e = stk[q], cn = (e.className && e.className.baseVal !== undefined) ? e.className.baseVal : e.className;
-        var bi = window.getComputedStyle(e).backgroundImage;
-        ss.push(e.tagName + '.' + String(cn).slice(0, 24) + ((bi && bi !== 'none') ? '[BG]' : ''));
-      }
-      var sig = st + '|' + (v ? ((v.paused ? 'P' : 'p') + Math.floor(v.currentTime) + '/' + v.readyState) : 'nov') + '|' + ss.join(',');
-      if (sig !== tlLast) { tlLast = sig; postMsg('hosts', '[tl ' + (Date.now() - apBoot) + '] ' + sig); }
-    } catch(e){}
-  }, 200);
-
   function kickPlay(){
     if (autoDone) return;
     try { var j = window.jwplayer && window.jwplayer(); if (j && j.getState) { var s = j.getState(); if (s === 'paused' || s === 'idle') j.play(true); } } catch(e){}

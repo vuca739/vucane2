@@ -195,9 +195,13 @@ class SettingsPage(ctx: Context) : TabPage(ctx) {
         val bl = LinearLayout.LayoutParams(MATCH, WRAP)
         bl.topMargin = ctx.dp(6)
         data.addView(btns, bl)
+        val bl2 = LinearLayout.LayoutParams(MATCH, WRAP)
+        bl2.topMargin = ctx.dp(8)
+        data.addView(btn("Quét bộ nhớ & khôi phục log tự động", false) { (ctx as? MainActivity)?.autoRestoreNow() }, bl2)
         val dfoot = ctx.label(
             "Log gồm danh sách theo dõi, lịch sử đã xem và vị trí đang xem dở của từng tập (file .json). " +
-                "Dùng để sao lưu hoặc chuyển sang máy khác; khi nhập có thể chọn gộp hoặc ghi đè.",
+                "Dùng để sao lưu hoặc chuyển sang máy khác; khi nhập có thể chọn gộp hoặc ghi đè.\n" +
+                "App tự ghi log vào Download/PhimLegacy mỗi khi thoát; cài lại app sẽ tự quét bộ nhớ trong để nạp lại.",
             12f, Colors.SUB
         )
         dfoot.setPadding(ctx.dp(4), ctx.dp(6), ctx.dp(4), 0)

@@ -170,6 +170,9 @@ object Settings {
 
     // ---------- Nhập / xuất log cá nhân ----------
 
+    /** Có dữ liệu cá nhân nào để sao lưu không (tránh ghi đè log cũ bằng log rỗng) */
+    fun hasData(): Boolean = follows().isNotEmpty() || history().isNotEmpty() || progressJson().length() > 0
+
     fun exportLog(): String {
         val o = JSONObject()
         o.put("app", "phimlegacy")

@@ -122,11 +122,21 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(root)
         select(0)
+        AutoBackup.onLaunch(this)
+    }
+
+    fun refreshPage() {
+        if (current >= 0) pages[current].onShow()
+    }
+
+    fun autoRestoreNow() {
+        AutoBackup.manualRestore(this)
     }
 
     override fun onResume() {
         super.onResume()
         if (current >= 0) pages[current].onShow()
+        AutoBackup.onResume(this)
     }
 
     private fun select(i: Int) {

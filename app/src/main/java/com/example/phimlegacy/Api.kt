@@ -334,6 +334,8 @@ object Api {
         return parts.joinToString("&")
     }
 
+    @Volatile var lastWebInfo = ""
+
     /** Một trang kết quả của web: (danh sách slug theo thứ tự, tổng số trang đọc được hoặc 0 nếu không rõ) */
     fun webListSync(query: String, page: Int): Pair<List<String>, Int> {
         val html = httpGet(
@@ -343,6 +345,7 @@ object Api {
         val slugs = LinkedHashSet<String>()
         for (m in Regex("href=\"(?:https?://[^\"/]+)?/phim/([^\"/?#]+)/?(?:[?#][^\"]*)?\"").findAll(html)) slugs.add(m.groupValues[1])
         var maxPage = 0
+        lastWebInfo = "html ${html.length} ký tự, ${html.split("/phim/").size - 1} lần '/phim/', ${slugs.size} phim"
         for (m in Regex("[?&]page=(\\d+)").findAll(html)) {
             val p = m.groupValues[1].toIntOrNull() ?: continue
             if (p > maxPage) maxPage = p

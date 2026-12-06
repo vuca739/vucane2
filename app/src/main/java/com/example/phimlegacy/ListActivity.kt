@@ -25,6 +25,7 @@ class ListActivity : AppCompatActivity() {
     private var webPage = 0
     private var webDone = false
     private val webSeen = HashSet<String>()
+    private var dbg = "" // ghi chú chẩn đoán, hiện kèm khi không có kết quả
 
     companion object {
         fun start(ctx: Context, title: String, path: String, emptyText: String, langFilter: String?) {
@@ -108,17 +109,25 @@ class ListActivity : AppCompatActivity() {
         grid.showStatus("Đang lọc…")
         val sel = webSel ?: return
         Api.backgroundApi {
-            val q = try { Api.webQuery(sel) } catch (e: Exception) { null }
+            var why = ""
+            val q = try {
+                Api.webQuery(sel).also { if (it == null) why = "không ghép được mã tiêu chí cho: " + sel.joinToString { s -> s.second } }
+            } catch (e: Exception) {
+                why = e.message ?: "lỗi tải trang lọc"
+                null
+            }
             Api.post {
                 if (my != token) return@post
                 if (q == null) {
                     // Không ghép được mã tiêu chí (ví dụ "Âu Mỹ") hoặc web đổi giao diện: quay lại cách quét danh sách
                     loading = false
                     webMode = false
+                    dbg = "\n\n[chẩn đoán] Cách web lỗi: $why → đã quét danh sách"
                     startScan()
                 } else {
                     webQuery = q
                     webMode = true
+                    dbg = "\n\n[chẩn đoán] web: $q"
                     loading = false
                     loadWeb(0)
                 }
@@ -160,6 +169,7 @@ class ListActivity : AppCompatActivity() {
                     return@post
                 }
                 webPage = next
+                dbg = "\n\n[chẩn đoán] web: $q • trang $next • ${Api.lastWebInfo} • khớp ${films.size}"
                 val newSlugs = slugs.filter { webSeen.add(it) }
                 // Hết danh sách: trang rỗng, đã tới trang cuối, hoặc web trả lại đúng các phim đã có (trang vượt quá cuối)
                 if (slugs.isEmpty() || newSlugs.isEmpty() || (total > 0 && next >= total)) webDone = true
@@ -174,7 +184,7 @@ class ListActivity : AppCompatActivity() {
                 if (added == 0 && !webDone && hops < 40) {
                     loadWeb(hops + 1) // trang này không có phim khớp: lấy tiếp để màn hình không bị trống
                 } else if (grid.films.isEmpty()) {
-                    grid.showStatus(emptyText)
+                    grid.showStatus(emptyText + dbg)
                 } else {
                     grid.showStatus(null)
                 }
@@ -276,7 +286,7 @@ class ListActivity : AppCompatActivity() {
                         if (isFinal) {
                             loading = false
                             grid.setRefreshing(false)
-                            grid.showStatus(if (list.isEmpty()) emptyText else null)
+                            grid.showStatus(if (list.isEmpty()) emptyText + dbg else null)
                             val sizes = (0 until n).joinToString("+") { sets[it].size.toString() }
                             android.widget.Toast.makeText(
                                 this,

@@ -242,4 +242,34 @@ object Settings {
         saveProgressJson()
         return "Đã nhập: ${inFollows.size} yêu thích, ${inHistory.size} lịch sử, $n tiến trình xem"
     }
+
+    // ---------- Kết quả kiểm tra kênh TV (lưu để lần sau vào app có sẵn) ----------
+
+    /** url -> (xem được?, thời điểm kiểm tra) */
+    fun tvStatus(): Map<String, Pair<Boolean, Long>> {
+        val out = HashMap<String, Pair<Boolean, Long>>()
+        try {
+            val o = JSONObject(sp.getString("tvstatus", "{}") ?: "{}")
+            val it = o.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val a = o.optJSONArray(k) ?: continue
+                out[k] = Pair(a.optInt(0) == 1, a.optLong(1))
+            }
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    fun saveTvStatus(m: Map<String, Pair<Boolean, Long>>) {
+        val o = JSONObject()
+        for ((k, v) in m) o.put(k, JSONArray().put(if (v.first) 1 else 0).put(v.second))
+        sp.edit().putString("tvstatus", o.toString()).apply()
+    }
+
+    var tvHideBad: Boolean
+        get() = sp.getBoolean("tvHideBad", false)
+        set(value) {
+            sp.edit().putBoolean("tvHideBad", value).apply()
+        }
 }

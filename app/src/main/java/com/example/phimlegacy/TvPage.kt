@@ -13,6 +13,12 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import java.util.concurrent.Executors
 
+/**
+ * Tab Truyền hình.
+ * - Tự kiểm tra các kênh đang hiện trên màn hình (cộng thêm một đoạn phía dưới), kéo tới đâu kiểm tra tới đó.
+ * - Nút "Kiểm tra tất cả" mới quét toàn bộ danh sách.
+ * - Kết quả được nhớ 6 giờ để lần sau vào app là có màu sẵn.
+ */
 class TvPage(ctx: Context) : TabPage(ctx) {
     private sealed class Item {
         class Header(val title: String) : Item()
@@ -24,6 +30,9 @@ class TvPage(ctx: Context) : TabPage(ctx) {
         const val CHECKING = 1
         const val OK = 2
         const val BAD = 3
+        const val TTL_MS = 6L * 60 * 60 * 1000
+        const val AHEAD = 18   // số mục kiểm tra trước phía dưới màn hình
+        const val BEHIND = 6   // số mục phía trên
         val GREEN = 0xFF3DDC84.toInt()
         val RED = 0xFFFF5252.toInt()
         val AMBER = 0xFFFFC107.toInt()
@@ -31,46 +40,58 @@ class TvPage(ctx: Context) : TabPage(ctx) {
     }
 
     private val allItems = ArrayList<Item>()   // toàn bộ (kèm tiêu đề nhóm)
-    private val items = ArrayList<Item>()      // đang hiển thị (sau khi lọc "chỉ kênh sống")
-    private val status = HashMap<String, Int>() // url -> trạng thái kiểm tra
+    private val items = ArrayList<Item>()      // đang hiển thị
+    private val status = HashMap<String, Int>() // url -> trạng thái
+    private val stamp = HashMap<String, Long>() // url -> lúc kiểm tra xong
+    private val dirty = HashSet<String>()
+
+    @Volatile private var urlIndex: Map<String, Int> = HashMap()
+    @Volatile private var winFirst = 0
+    @Volatile private var winLast = 0
 
     private val swipe = SwipeRefreshLayout(ctx)
     private val rv = RecyclerView(ctx)
     private val lm = GridLayoutManager(ctx, spanFor())
     private val msg = ctx.label("", 14f, Colors.SUB)
     private val summary = ctx.label("", 12.5f, Colors.SUB)
-    private val checkBtn = ctx.label("Kiểm tra kênh", 13f, Colors.BG, true)
-    private val liveOnlyBtn = ctx.label("Chỉ kênh sống", 13f, Colors.TEXT, true)
+    private val checkBtn = ctx.label("Kiểm tra tất cả", 13f, Colors.BG, true)
+    private val hideBtn = ctx.label("Ẩn kênh lỗi", 13f, Colors.TEXT, true)
     private var loadedUrl: String? = null
-    private var liveOnly = false
-    private var checking = false
-    private var checkToken = 0
+    private var hideBad = Settings.tvHideBad
+    private var fullChecking = false
+    private var fullRemaining = 0
+    private var fullTotal = 0
+    private var fullToken = 0
+    private var loadToken = 0
+    private var flushScheduled = false
+    private var lazyScheduled = false
+    private var lastPersist = 0L
     private val adapter = ChannelAdapter()
-    private val checker = Executors.newFixedThreadPool(8)
+    private val fullPool = Executors.newFixedThreadPool(8)
+    private val lazyPool = Executors.newFixedThreadPool(4)
 
     init {
         setBackgroundColor(Colors.BG)
         val col = LinearLayout(ctx)
         col.orientation = LinearLayout.VERTICAL
 
-        // Thanh trên: thống kê + nút kiểm tra
         val bar = LinearLayout(ctx)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.setPadding(ctx.dp(12), ctx.dp(8), ctx.dp(12), ctx.dp(4))
         summary.maxLines = 2
         bar.addView(summary, LinearLayout.LayoutParams(0, WRAP, 1f))
-        styleButton(liveOnlyBtn, false)
-        liveOnlyBtn.setOnClickListener {
-            liveOnly = !liveOnly
-            styleButton(liveOnlyBtn, liveOnly)
+        hideBtn.setOnClickListener {
+            hideBad = !hideBad
+            Settings.tvHideBad = hideBad
+            styleButtons()
             rebuildVisible()
+            scheduleLazy()
         }
         val lp1 = LinearLayout.LayoutParams(WRAP, WRAP)
         lp1.rightMargin = ctx.dp(8)
-        bar.addView(liveOnlyBtn, lp1)
-        styleButton(checkBtn, true)
-        checkBtn.setOnClickListener { if (checking) stopCheck() else startCheck() }
+        bar.addView(hideBtn, lp1)
+        checkBtn.setOnClickListener { if (fullChecking) stopFull() else startFull() }
         bar.addView(checkBtn, LinearLayout.LayoutParams(WRAP, WRAP))
         col.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
 
@@ -80,8 +101,19 @@ class TvPage(ctx: Context) : TabPage(ctx) {
         }
         rv.layoutManager = lm
         rv.adapter = adapter
+        rv.itemAnimator = null
         rv.setPadding(ctx.dp(8), 0, ctx.dp(8), ctx.dp(12))
         rv.clipToPadding = false
+        // Kéo tới đâu kiểm tra tới đó
+        rv.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy != 0) scheduleLazy()
+            }
+
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) scheduleLazy()
+            }
+        })
         swipe.setColorSchemeColors(Colors.ACCENT)
         swipe.setProgressBackgroundColorSchemeColor(Colors.SURFACE)
         swipe.setOnRefreshListener { reload() }
@@ -93,6 +125,7 @@ class TvPage(ctx: Context) : TabPage(ctx) {
         msg.setPadding(ctx.dp(24), 0, ctx.dp(24), 0)
         msg.visibility = View.GONE
         addView(msg, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER))
+        styleButtons()
         updateSummary()
     }
 
@@ -103,21 +136,20 @@ class TvPage(ctx: Context) : TabPage(ctx) {
         return (w / 170f).toInt().coerceIn(2, 4)
     }
 
-    private fun styleButton(t: TextView, on: Boolean) {
-        val c = t.context
-        t.setPadding(c.dp(12), c.dp(7), c.dp(12), c.dp(7))
-        if (t === checkBtn) {
-            t.background = roundRect(if (checking) RED else Colors.ACCENT, c.dp(16).toFloat())
-            t.setTextColor(if (checking) Colors.TEXT else Colors.BG)
-        } else {
-            t.background = if (on) roundRect(Colors.SURFACE2, c.dp(16).toFloat(), Colors.ACCENT, c.dp(1))
-            else roundRect(Colors.SURFACE2, c.dp(16).toFloat())
-            t.setTextColor(if (on) Colors.ACCENT else Colors.TEXT)
-        }
+    private fun styleButtons() {
+        val c = context
+        checkBtn.setPadding(c.dp(12), c.dp(7), c.dp(12), c.dp(7))
+        checkBtn.background = roundRect(if (fullChecking) RED else Colors.ACCENT, c.dp(16).toFloat())
+        checkBtn.setTextColor(if (fullChecking) Colors.TEXT else Colors.BG)
+        checkBtn.text = if (fullChecking) "Dừng ($fullRemaining)" else "Kiểm tra tất cả"
+        hideBtn.setPadding(c.dp(12), c.dp(7), c.dp(12), c.dp(7))
+        hideBtn.background = if (hideBad) roundRect(Colors.SURFACE2, c.dp(16).toFloat(), Colors.ACCENT, c.dp(1))
+        else roundRect(Colors.SURFACE2, c.dp(16).toFloat())
+        hideBtn.setTextColor(if (hideBad) Colors.ACCENT else Colors.TEXT)
     }
 
     override fun onShow() {
-        if (loadedUrl != Settings.m3uUrl) reload()
+        if (loadedUrl != Settings.m3uUrl) reload() else scheduleLazy()
     }
 
     private fun setMsg(t: String?) {
@@ -130,12 +162,16 @@ class TvPage(ctx: Context) : TabPage(ctx) {
     }
 
     private fun reload() {
-        stopCheck()
+        stopFull()
         val url = Settings.m3uUrl
         loadedUrl = url
+        val my = ++loadToken
         allItems.clear()
         items.clear()
         status.clear()
+        stamp.clear()
+        dirty.clear()
+        urlIndex = HashMap()
         adapter.notifyDataSetChanged()
         updateSummary()
         setMsg(null)
@@ -144,36 +180,49 @@ class TvPage(ctx: Context) : TabPage(ctx) {
             try {
                 val text = Api.httpGet(url)
                 val groups = M3u.parse(text)
+                val cached = Settings.tvStatus()
                 Api.post {
                     swipe.isRefreshing = false
-                    if (loadedUrl != url) return@post
+                    if (my != loadToken) return@post
+                    val now = System.currentTimeMillis()
                     for ((g, chans) in groups) {
                         allItems.add(Item.Header(g))
-                        for (c in chans) allItems.add(Item.Chan(c))
+                        for (c in chans) {
+                            allItems.add(Item.Chan(c))
+                            // Dùng lại kết quả kiểm tra còn mới (dưới 6 giờ)
+                            val old = cached[c.url]
+                            if (old != null && now - old.second < TTL_MS) {
+                                status[c.url] = if (old.first) OK else BAD
+                                stamp[c.url] = old.second
+                            }
+                        }
                     }
                     rebuildVisible()
                     if (groups.isEmpty()) setMsg("Không đọc được kênh nào từ link M3U")
+                    // Vừa vào là kiểm tra luôn các kênh đang hiện
+                    rv.postDelayed({ lazyCheck() }, 300)
                 }
             } catch (e: Exception) {
                 Api.post {
                     swipe.isRefreshing = false
+                    if (my != loadToken) return@post
                     setMsg((e.message ?: "Lỗi tải dữ liệu") + "\nKéo xuống để thử lại")
                 }
             }
         }
     }
 
-    /** Dựng lại danh sách hiển thị; khi bật "Chỉ kênh sống" thì ẩn kênh đỏ/chưa kiểm tra và nhóm rỗng */
+    /** Dựng lại danh sách hiển thị; khi bật "Ẩn kênh lỗi" thì bỏ kênh đỏ và nhóm rỗng */
     private fun rebuildVisible() {
         items.clear()
-        if (!liveOnly) {
+        if (!hideBad) {
             items.addAll(allItems)
         } else {
             var header: Item.Header? = null
             for (it in allItems) {
                 if (it is Item.Header) {
                     header = it
-                } else if (it is Item.Chan && status[it.channel.url] == OK) {
+                } else if (it is Item.Chan && status[it.channel.url] != BAD) {
                     if (header != null) {
                         items.add(header)
                         header = null
@@ -182,9 +231,12 @@ class TvPage(ctx: Context) : TabPage(ctx) {
                 }
             }
         }
+        val idx = HashMap<String, Int>()
+        for ((i, it) in items.withIndex()) if (it is Item.Chan && !idx.containsKey(it.channel.url)) idx[it.channel.url] = i
+        urlIndex = idx
         adapter.notifyDataSetChanged()
         updateSummary()
-        if (allItems.isNotEmpty() && items.isEmpty() && liveOnly) setMsg("Chưa có kênh nào xác nhận xem được.\nBấm \"Kiểm tra kênh\" trước.")
+        if (allItems.isNotEmpty() && items.isEmpty()) setMsg("Tất cả kênh đều lỗi.\nTắt \"Ẩn kênh lỗi\" để xem lại danh sách.")
         else if (items.isNotEmpty()) setMsg(null)
     }
 
@@ -216,28 +268,131 @@ class TvPage(ctx: Context) : TabPage(ctx) {
             sb.append("• ${chans.size} kênh")
             summary.text = sb
         }
-        checkBtn.text = if (checking) "Dừng" else "Kiểm tra kênh"
-        styleButton(checkBtn, true)
+        styleButtons()
     }
 
-    private fun startCheck() {
-        val todo = channels().filter { status[it.url] != OK && status[it.url] != BAD }
-        // Kiểm tra lại cả kênh đỏ nếu tất cả đã có kết quả
-        val list = if (todo.isEmpty()) channels().filter { status[it.url] == BAD } else todo
-        if (list.isEmpty()) return
-        checking = true
-        val my = ++checkToken
+    // ---------- Kiểm tra theo màn hình (tự động) ----------
+
+    private fun scheduleLazy() {
+        if (lazyScheduled) return
+        lazyScheduled = true
+        postDelayed({
+            lazyScheduled = false
+            lazyCheck()
+        }, 150)
+    }
+
+    /** Kiểm tra các kênh chưa có kết quả trong vùng đang nhìn thấy (+ một đoạn phía dưới) */
+    private fun lazyCheck() {
+        if (items.isEmpty()) return
+        val first = lm.findFirstVisibleItemPosition()
+        val last = lm.findLastVisibleItemPosition()
+        if (first < 0 || last < 0) {
+            rv.postDelayed({ lazyCheck() }, 300) // danh sách chưa dựng xong
+            return
+        }
+        val from = Math.max(0, first - BEHIND)
+        val to = Math.min(items.size - 1, last + AHEAD)
+        winFirst = from
+        winLast = to
+        val my = loadToken
+        for (pos in from..to) {
+            val it = items[pos] as? Item.Chan ?: continue
+            val url = it.channel.url
+            val st = status[url] ?: UNKNOWN
+            if (st != UNKNOWN) continue
+            status[url] = CHECKING
+            adapter.notifyItemChanged(pos, "dot")
+            lazyPool.execute {
+                // Đã cuộn đi chỗ khác trước khi tới lượt thì bỏ qua, khi nào cuộn lại sẽ kiểm tra sau
+                val idx = urlIndex[url]
+                if (idx == null || idx < winFirst || idx > winLast) {
+                    Api.post {
+                        if (my == loadToken && status[url] == CHECKING) {
+                            status[url] = UNKNOWN
+                            markDirty(url)
+                        }
+                    }
+                    return@execute
+                }
+                val ok = Api.probeChannel(url)
+                Api.post {
+                    if (my != loadToken) return@post
+                    setResult(url, ok)
+                }
+            }
+        }
+    }
+
+    private fun setResult(url: String, ok: Boolean) {
+        status[url] = if (ok) OK else BAD
+        stamp[url] = System.currentTimeMillis()
+        markDirty(url)
+    }
+
+    private fun markDirty(url: String) {
+        dirty.add(url)
+        if (flushScheduled) return
+        flushScheduled = true
+        // Gom cập nhật giao diện để không giật khi nhiều kênh trả kết quả cùng lúc
+        postDelayed({
+            flushScheduled = false
+            flush()
+        }, 350)
+    }
+
+    private fun flush() {
+        val urls = ArrayList(dirty)
+        dirty.clear()
+        if (hideBad) {
+            rebuildVisible()
+        } else {
+            for (u in urls) {
+                val i = urlIndex[u] ?: continue
+                adapter.notifyItemChanged(i, "dot")
+            }
+            updateSummary()
+        }
+        maybePersist(false)
+    }
+
+    private fun maybePersist(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPersist < 4000) return
+        lastPersist = now
+        val snap = HashMap<String, Pair<Boolean, Long>>()
+        for ((u, st) in status) {
+            if (st == OK || st == BAD) snap[u] = Pair(st == OK, stamp[u] ?: now)
+        }
+        Api.background { Settings.saveTvStatus(snap) }
+    }
+
+    // ---------- Kiểm tra toàn bộ (bấm nút) ----------
+
+    private fun startFull() {
         val seen = HashSet<String>()
+        val list = channels().filter { seen.add(it.url) }
+        if (list.isEmpty()) return
+        fullChecking = true
+        val my = ++fullToken
+        fullTotal = list.size
+        fullRemaining = list.size
+        val myLoad = loadToken
         for (c in list) {
-            if (!seen.add(c.url)) continue
-            status[c.url] = CHECKING
-            checker.execute {
-                if (my != checkToken) return@execute
+            // Kênh đã có màu thì giữ màu cũ cho tới khi có kết quả mới
+            if ((status[c.url] ?: UNKNOWN) == UNKNOWN) status[c.url] = CHECKING
+            fullPool.execute {
+                if (my != fullToken) return@execute
                 val ok = Api.probeChannel(c.url)
                 Api.post {
-                    if (my != checkToken) return@post
-                    status[c.url] = if (ok) OK else BAD
-                    onResult(my)
+                    if (my != fullToken || myLoad != loadToken) return@post
+                    setResult(c.url, ok)
+                    fullRemaining -= 1
+                    if (fullRemaining <= 0) {
+                        fullChecking = false
+                        maybePersist(true)
+                    }
+                    styleButtons()
                 }
             }
         }
@@ -245,55 +400,37 @@ class TvPage(ctx: Context) : TabPage(ctx) {
         updateSummary()
     }
 
-    private var pendingRefresh = false
-
-    private fun onResult(my: Int) {
-        // Gom cập nhật giao diện để không giật khi hàng trăm kênh trả về cùng lúc
-        if (!pendingRefresh) {
-            pendingRefresh = true
-            postDelayed({
-                pendingRefresh = false
-                if (liveOnly) rebuildVisible() else {
-                    adapter.notifyDataSetChanged()
-                    updateSummary()
-                }
-            }, 400)
-        }
-        if (status.values.none { it == CHECKING }) {
-            checking = false
-            if (liveOnly) rebuildVisible() else {
-                adapter.notifyDataSetChanged()
-                updateSummary()
-            }
-        }
-    }
-
-    private fun stopCheck() {
-        if (!checking) return
-        checking = false
-        checkToken++
+    private fun stopFull() {
+        if (!fullChecking) return
+        fullChecking = false
+        fullToken++
         for (k in status.keys.toList()) if (status[k] == CHECKING) status[k] = UNKNOWN
+        maybePersist(true)
         adapter.notifyDataSetChanged()
         updateSummary()
+        scheduleLazy()
     }
 
     /** Kiểm tra lại riêng một kênh (chạm vào chấm tròn) */
     private fun checkOne(c: Channel) {
         if (status[c.url] == CHECKING) return
         status[c.url] = CHECKING
-        adapter.notifyDataSetChanged()
-        val my = checkToken
-        checker.execute {
+        markDirty(c.url)
+        val my = loadToken
+        lazyPool.execute {
             val ok = Api.probeChannel(c.url)
             Api.post {
-                if (my != checkToken && checking) return@post
-                status[c.url] = if (ok) OK else BAD
-                if (liveOnly) rebuildVisible() else {
-                    adapter.notifyDataSetChanged()
-                    updateSummary()
-                }
+                if (my != loadToken) return@post
+                setResult(c.url, ok)
             }
         }
+    }
+
+    private fun dotColor(url: String): Int = when (status[url]) {
+        OK -> GREEN
+        BAD -> RED
+        CHECKING -> AMBER
+        else -> GREY
     }
 
     private inner class ChannelAdapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
@@ -344,20 +481,28 @@ class TvPage(ctx: Context) : TabPage(ctx) {
                 val ch = item.channel
                 ImageLoader.load(ch.logo, card.getChildAt(0) as ImageView)
                 (card.getChildAt(1) as TextView).text = ch.name
-                val dotBox = card.getChildAt(2) as FrameLayout
-                val color = when (status[ch.url]) {
-                    OK -> GREEN
-                    BAD -> RED
-                    CHECKING -> AMBER
-                    else -> GREY
-                }
-                dotBox.getChildAt(0).background = circle(color)
-                dotBox.setOnClickListener { checkOne(ch) }
+                bindDot(card, ch)
                 card.setOnClickListener {
                     val act = context as? android.app.Activity
                     if (act != null) EpisodePlayer.launchStream(act, ch.url, null, ch.name, false, null, null)
                 }
             }
+        }
+
+        // Chỉ đổi màu chấm, không tải lại logo (tránh nháy hình khi có kết quả kiểm tra)
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.isEmpty()) {
+                onBindViewHolder(holder, position)
+                return
+            }
+            val item = items.getOrNull(position)
+            if (item is Item.Chan) bindDot(holder.itemView as LinearLayout, item.channel)
+        }
+
+        private fun bindDot(card: LinearLayout, ch: Channel) {
+            val dotBox = card.getChildAt(2) as FrameLayout
+            dotBox.getChildAt(0).background = circle(dotColor(ch.url))
+            dotBox.setOnClickListener { checkOne(ch) }
         }
     }
 }

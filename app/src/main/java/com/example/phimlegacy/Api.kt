@@ -17,6 +17,10 @@ object Api {
     const val UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
     private val io = Executors.newFixedThreadPool(4)
+    // Luồng RIÊNG cho API phim (danh sách/tìm kiếm/chi tiết): trước đây dùng chung 4 luồng với việc kiểm tra kênh TV
+    // nên khi TV đang kiểm tra kênh thì tìm kiếm phim phải xếp hàng chờ rất lâu
+    private val ioApi = Executors.newFixedThreadPool(8)
+    private val pageCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, PageResult>>()
     private val ui = Handler(Looper.getMainLooper())
 
     fun post(r: () -> Unit) {
@@ -25,6 +29,10 @@ object Api {
 
     fun background(r: () -> Unit) {
         io.execute { r() }
+    }
+
+    fun backgroundApi(r: () -> Unit) {
+        ioApi.execute { r() }
     }
 
     /** GET văn bản thuần. Ném ApiException khi lỗi. */
@@ -223,15 +231,32 @@ object Api {
         return PageResult(list, if (total < 1) 1 else total)
     }
 
+    /** Như filmsSync nhưng nhớ kết quả 10 phút (bộ lọc kết hợp quét nhiều trang, lọc lại lần sau gần như tức thì) */
+    fun filmsCached(path: String, page: Int): PageResult {
+        val key = Settings.apiBase + "|" + path + "|" + page
+        val hit = pageCache[key]
+        if (hit != null && System.currentTimeMillis() - hit.first < 10 * 60 * 1000L) return hit.second
+        val r = try {
+            filmsSync(path, page)
+        } catch (e: ApiException) {
+            // 404 = tiêu chí/trang này không có phim (hoặc quá trang cuối): coi như rỗng, không phải lỗi
+            if (e.message?.contains("(404)") == true) PageResult(emptyList(), 1) else throw e
+        }
+        pageCache[key] = System.currentTimeMillis() to r
+        return r
+    }
+
     /** Danh sách phim theo path (đã có thể kèm ?keyword=...), phân trang */
     fun films(path: String, page: Int, cb: (PageResult?, String?) -> Unit) {
-        background {
+        backgroundApi {
             try {
                 val r = filmsSync(path, page)
                 post { cb(r, null) }
             } catch (e: ApiException) {
                 val m = e.message
-                post { cb(null, m) }
+                // 404 = danh sách này không có phim (hoặc quá trang cuối): trả về rỗng để hiện "không có phim" thay vì báo lỗi
+                if (m != null && m.contains("(404)")) post { cb(PageResult(emptyList(), 1), null) }
+                else post { cb(null, m) }
             } catch (e: Exception) {
                 post { cb(null, "Lỗi tải dữ liệu") }
             }
@@ -239,7 +264,7 @@ object Api {
     }
 
     fun detail(slug: String, cb: (FilmDetail?, String?) -> Unit) {
-        background {
+        backgroundApi {
             try {
                 val j = getJson("film/$slug")
                 val m = j.optJSONObject("movie") ?: throw ApiException("Không đọc được chi tiết phim")

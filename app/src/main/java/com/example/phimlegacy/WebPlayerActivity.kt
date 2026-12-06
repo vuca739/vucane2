@@ -180,16 +180,8 @@ class WebPlayerActivity : AppCompatActivity() {
         }
         root.addView(web, FrameLayout.LayoutParams(MATCH, MATCH))
 
-        // Lớp che đen: trang embed tải & chạy quảng cáo ở phía sau, người xem không thấy gì
-        // cho tới khi phim thật bắt đầu chạy (hoặc quá 15 giây / chạm vào để hiện ngay)
+        // Không dùng lớp che đen nữa (không có tác dụng với khung xám lúc đầu)
         cover = FrameLayout(this)
-        cover.setBackgroundColor(Color.BLACK)
-        cover.isClickable = true
-        val coverText = label("Đang tải trình phát…\nĐã chặn quảng cáo\n\n(chạm để hiện ngay)", 13f, Colors.SUB)
-        coverText.gravity = Gravity.CENTER
-        cover.addView(coverText, FrameLayout.LayoutParams(MATCH, MATCH))
-        cover.setOnClickListener { hideCover() }
-        // Đã bỏ lớp che đen: quảng cáo đã bị chặn và bảng thông báo tự ẩn nên không cần che nữa
         coverGone = true
 
         // Thanh công cụ phía trên

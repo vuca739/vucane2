@@ -17,10 +17,6 @@ object Api {
     const val UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
     private val io = Executors.newFixedThreadPool(4)
-    // Luồng RIÊNG cho API phim (danh sách/tìm kiếm/chi tiết): trước đây dùng chung 4 luồng với việc kiểm tra kênh TV
-    // nên khi TV đang kiểm tra kênh thì tìm kiếm phim phải xếp hàng chờ rất lâu
-    private val ioApi = Executors.newFixedThreadPool(8)
-    private val pageCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, PageResult>>()
     private val ui = Handler(Looper.getMainLooper())
 
     fun post(r: () -> Unit) {
@@ -29,10 +25,6 @@ object Api {
 
     fun background(r: () -> Unit) {
         io.execute { r() }
-    }
-
-    fun backgroundApi(r: () -> Unit) {
-        ioApi.execute { r() }
     }
 
     /** GET văn bản thuần. Ném ApiException khi lỗi. */
@@ -65,116 +57,64 @@ object Api {
         }
     }
 
-    /** Lỗi chắc chắn là kênh hỏng (404/410): không cần thử lại */
-    private class DefinitiveFail(msg: String) : Exception(msg)
-
-    // Mỗi máy chủ chỉ cho tối đa 2 lượt kiểm tra cùng lúc: nhiều máy chủ IPTV giới hạn số kết nối
-    // và sẽ từ chối bớt nếu mình bắn cả chục yêu cầu một lúc (trước đây gây báo đỏ nhầm)
-    private val hostLocks = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.Semaphore>()
-
-    private fun resolveUrl(base: String, loc: String): String =
-        try {
-            URL(URL(base), loc).toString()
-        } catch (e: Exception) {
-            loc
-        }
-
-    /** Đọc những byte đầu của url (tự theo redirect kể cả http<->https). Không gửi header Range vì nhiều máy chủ trả lỗi 416. */
-    private fun peekOnce(url: String, limit: Int, timeoutMs: Int, depth: Int = 0): ByteArray {
+    /** Đọc tối đa [limit] byte đầu của url (có tự theo redirect kể cả http<->https). Trả (mã HTTP, nội dung) */
+    private fun peek(url: String, limit: Int, depth: Int = 0): Pair<Int, String> {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
-            conn.connectTimeout = timeoutMs
-            conn.readTimeout = timeoutMs
+            conn.connectTimeout = 7000
+            conn.readTimeout = 7000
             conn.instanceFollowRedirects = false
             conn.setRequestProperty("User-Agent", UA)
+            conn.setRequestProperty("Range", "bytes=0-${limit - 1}")
             conn.setRequestProperty("Accept", "*/*")
             val code = conn.responseCode
-            if (code in 300..399) {
-                if (depth >= 6) throw java.io.IOException("Quá nhiều lần chuyển hướng")
-                val loc = conn.getHeaderField("Location") ?: throw java.io.IOException("Chuyển hướng thiếu địa chỉ")
-                return peekOnce(resolveUrl(url, loc), limit, timeoutMs, depth + 1)
+            if (code in 300..399 && depth < 5) {
+                val loc = conn.getHeaderField("Location") ?: return Pair(code, "")
+                return peek(URI(url).resolve(loc).toString(), limit, depth + 1)
             }
-            if (code == 404 || code == 410) throw DefinitiveFail("HTTP $code")
-            if (code !in 200..299) throw java.io.IOException("HTTP $code")
+            if (code !in 200..299) return Pair(code, "")
             val buf = ByteArray(limit)
             var n = 0
-            val ins = conn.inputStream
-            try {
+            conn.inputStream.use { ins ->
                 while (n < limit) {
                     val r = ins.read(buf, n, limit - n)
                     if (r < 0) break
                     n += r
-                    // Luồng nhị phân (TS/mp4/flv...) chỉ cần vài trăm byte đầu; playlist văn bản thì đọc thêm
-                    val b0 = buf[0].toInt() and 0xFF
-                    val textLike = b0 == 0x23 || b0 == 0xEF || b0 <= 0x20 || b0 == 0x3C || b0 == 0x7B
-                    if (n >= 188 && !textLike) break
                 }
-            } catch (e: java.net.SocketTimeoutException) {
-                // Server giữ kết nối mở sau khi gửi xong playlist: có dữ liệu rồi thì vẫn dùng được
-                if (n == 0) throw e
             }
-            return buf.copyOf(n)
+            return Pair(code, String(buf, 0, n, Charsets.ISO_8859_1))
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun evaluate(url: String, timeoutMs: Int): Boolean {
-        val body = peekOnce(url, 4096, timeoutMs)
-        if (body.isEmpty()) throw java.io.IOException("Không có dữ liệu")
-        val t = String(body, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\n', '\r', '\t')
-        if (t.startsWith("#EXT")) {
-            if (t.contains("#EXT-X-STREAM-INF")) {
-                val lines = t.lines().map { it.trim() }
-                val i = lines.indexOfFirst { it.startsWith("#EXT-X-STREAM-INF") }
-                val sub = lines.drop(i + 1).firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
-                if (sub != null) {
-                    try {
-                        peekOnce(resolveUrl(url, sub), 2048, timeoutMs)
-                    } catch (e: DefinitiveFail) {
-                        return false
-                    } catch (e: Exception) {
-                        // Playlist chính còn sống, bản con chỉ lỗi thoáng qua: vẫn coi là xem được
+    /**
+     * Kiểm tra nhanh một kênh có xem được không (chạy trên luồng nền, ném lỗi = không xem được).
+     * - Playlist HLS: phải bắt đầu bằng #EXTM3U; nếu là master playlist thì thử thêm 1 bản con.
+     * - Luồng khác (ts/mp4/...): server trả 2xx và có dữ liệu.
+     */
+    fun probeChannel(url: String): Boolean {
+        return try {
+            val (_, body) = peek(url, 4096)
+            if (body.isEmpty()) return false
+            if (body.trimStart().startsWith("#EXTM3U")) {
+                if (body.contains("#EXT-X-STREAM-INF")) {
+                    val lines = body.lines().map { it.trim() }
+                    val i = lines.indexOfFirst { it.startsWith("#EXT-X-STREAM-INF") }
+                    val sub = lines.drop(i + 1).firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                    if (sub != null) {
+                        val subUrl = URI(url).resolve(sub).toString()
+                        val (_, b2) = peek(subUrl, 2048)
+                        return b2.trimStart().startsWith("#EXTM3U")
                     }
                 }
+                true
+            } else {
+                // Trang HTML báo lỗi/đăng nhập không phải luồng video
+                !(body.trimStart().startsWith("<") || body.contains("<html", true))
             }
-            return true
-        }
-        // Trang HTML/JSON báo lỗi ("quá nhiều kết nối", đăng nhập...) không phải luồng video; thử lại sau
-        if (t.startsWith("<") || t.startsWith("{")) throw java.io.IOException("Không phải luồng video")
-        return true
-    }
-
-    /**
-     * Kiểm tra một kênh có xem được không (chạy trên luồng nền).
-     * Chỉ kết luận "hỏng" khi lỗi chắc chắn (404/410) hoặc đã thử lại 2 lần (8 giây rồi 14 giây) vẫn lỗi,
-     * để tránh báo đỏ nhầm vì mạng chậm hoặc máy chủ giới hạn kết nối.
-     */
-    fun probeChannel(rawUrl: String): Boolean {
-        val url = rawUrl.substringBefore('|').trim() // bỏ phần "|User-Agent=..." kiểu Kodi nếu có
-        val host = try {
-            URL(url).host
         } catch (e: Exception) {
-            return false
-        }
-        val lock = hostLocks.getOrPut(host) { java.util.concurrent.Semaphore(2) }
-        lock.acquire()
-        try {
-            val timeouts = intArrayOf(8000, 14000)
-            for ((i, t) in timeouts.withIndex()) {
-                try {
-                    return evaluate(url, t)
-                } catch (e: DefinitiveFail) {
-                    return false
-                } catch (e: Exception) {
-                    if (e.message?.contains("ICY") == true) return true // radio/shoutcast trả "ICY 200 OK"
-                    if (i == timeouts.size - 1) return false
-                    Thread.sleep(1500)
-                }
-            }
-            return false
-        } finally {
-            lock.release()
+            false
         }
     }
 
@@ -231,32 +171,15 @@ object Api {
         return PageResult(list, if (total < 1) 1 else total)
     }
 
-    /** Như filmsSync nhưng nhớ kết quả 10 phút (bộ lọc kết hợp quét nhiều trang, lọc lại lần sau gần như tức thì) */
-    fun filmsCached(path: String, page: Int): PageResult {
-        val key = Settings.apiBase + "|" + path + "|" + page
-        val hit = pageCache[key]
-        if (hit != null && System.currentTimeMillis() - hit.first < 10 * 60 * 1000L) return hit.second
-        val r = try {
-            filmsSync(path, page)
-        } catch (e: ApiException) {
-            // 404 = tiêu chí/trang này không có phim (hoặc quá trang cuối): coi như rỗng, không phải lỗi
-            if (e.message?.contains("(404)") == true) PageResult(emptyList(), 1) else throw e
-        }
-        pageCache[key] = System.currentTimeMillis() to r
-        return r
-    }
-
     /** Danh sách phim theo path (đã có thể kèm ?keyword=...), phân trang */
     fun films(path: String, page: Int, cb: (PageResult?, String?) -> Unit) {
-        backgroundApi {
+        background {
             try {
                 val r = filmsSync(path, page)
                 post { cb(r, null) }
             } catch (e: ApiException) {
                 val m = e.message
-                // 404 = danh sách này không có phim (hoặc quá trang cuối): trả về rỗng để hiện "không có phim" thay vì báo lỗi
-                if (m != null && m.contains("(404)")) post { cb(PageResult(emptyList(), 1), null) }
-                else post { cb(null, m) }
+                post { cb(null, m) }
             } catch (e: Exception) {
                 post { cb(null, "Lỗi tải dữ liệu") }
             }
@@ -264,7 +187,7 @@ object Api {
     }
 
     fun detail(slug: String, cb: (FilmDetail?, String?) -> Unit) {
-        backgroundApi {
+        background {
             try {
                 val j = getJson("film/$slug")
                 val m = j.optJSONObject("movie") ?: throw ApiException("Không đọc được chi tiết phim")

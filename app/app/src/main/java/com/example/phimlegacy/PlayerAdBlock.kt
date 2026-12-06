@@ -35,9 +35,13 @@ object PlayerAdBlock {
         return pathRe.containsMatchIn(url)
     }
 
+    // Host quảng cáo đổi số liên tục: hihihoho1.top, hihihoho4.top, jps14.hihihoho4.top, ...
+    private val hostRe = Regex("(^|\\.)hihihoho\\d*\\.top$")
+
     fun isBlocked(host: String?): Boolean {
         if (host.isNullOrEmpty()) return false
         val h = host.lowercase()
+        if (hostRe.containsMatchIn(h)) return true
         for (d in domains) {
             if (h == d || h.endsWith(".$d")) return true
         }

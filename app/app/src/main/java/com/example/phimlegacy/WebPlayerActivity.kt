@@ -23,7 +23,11 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.content.pm.ActivityInfo
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
@@ -38,6 +42,8 @@ class WebPlayerActivity : AppCompatActivity() {
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
     private lateinit var bar: LinearLayout
+    private lateinit var cover: FrameLayout
+    private var coverGone = false
     private val hosts: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet<String>())
     private val handler = Handler(Looper.getMainLooper())
     private var ticks = 0
@@ -47,6 +53,9 @@ class WebPlayerActivity : AppCompatActivity() {
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private var embedUrl = ""
+    private var filmSlug = ""
+    private var epSlug = ""
+    private var epName = ""
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -65,7 +74,7 @@ class WebPlayerActivity : AppCompatActivity() {
 
         // Cầu nối: window.webkit.messageHandlers.X.postMessage(v) -> PLBridge.post('X', v)
         private const val SHIM =
-            "(function(){try{if(!window.webkit){window.webkit={messageHandlers:{}};}['ended','hosts','played'].forEach(function(n){window.webkit.messageHandlers[n]={postMessage:function(v){try{PLBridge.post(n,String(v));}catch(e){}}};});}catch(e){}})();\n"
+            "(function(){try{if(!window.webkit){window.webkit={messageHandlers:{}};}['ended','hosts','played','progress'].forEach(function(n){window.webkit.messageHandlers[n]={postMessage:function(v){try{PLBridge.post(n,String(v));}catch(e){}}};});}catch(e){}})();\n"
     }
 
     inner class Bridge {
@@ -78,6 +87,10 @@ class WebPlayerActivity : AppCompatActivity() {
                         goNext()
                     }
                     "hosts" -> if (value.isNotEmpty()) hosts.add(value)
+                    // Vị trí đang xem (giây|tổng giây) -> lưu vào lịch sử
+                    "progress" -> saveWebProgress(value)
+                    // Phim thật đã chạy (không còn quảng cáo) -> bỏ lớp che
+                    "played" -> { hideCover(); handler.removeCallbacks(tickRunnable) }
                 }
             }
         }
@@ -86,6 +99,9 @@ class WebPlayerActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         embedUrl = intent.getStringExtra("url") ?: ""
+        filmSlug = intent.getStringExtra("filmSlug") ?: ""
+        epSlug = intent.getStringExtra("epSlug") ?: ""
+        epName = intent.getStringExtra("epName") ?: ""
         val title = intent.getStringExtra("title") ?: ""
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -121,9 +137,11 @@ class WebPlayerActivity : AppCompatActivity() {
                 if (view == null) return
                 customView = view
                 customCallback = callback
+                hideCover()
                 web.visibility = View.GONE
                 bar.visibility = View.GONE
                 root.addView(view, FrameLayout.LayoutParams(MATCH, MATCH))
+                setFullscreenMode(true)
             }
 
             override fun onHideCustomView() {
@@ -135,8 +153,8 @@ class WebPlayerActivity : AppCompatActivity() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val h = request?.url?.host
                 if (h != null) hosts.add(h)
-                if (AdBlock.isBlocked(h)) {
-                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                if (PlayerAdBlock.isBlocked(h) || PlayerAdBlock.isBlockedUrl(request?.url?.toString())) {
+                    return PlayerAdBlock.blockedResponse(request?.url?.toString())
                 }
                 return null
             }
@@ -144,7 +162,7 @@ class WebPlayerActivity : AppCompatActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 if (request == null) return true
                 val u = request.url
-                if (AdBlock.isBlocked(u.host)) return true
+                if (PlayerAdBlock.isBlocked(u.host) || PlayerAdBlock.isBlockedUrl(u.toString())) return true
                 // Trang chỉ nên ở yên: chặn mọi lần chuyển trang cấp cao nhất (quảng cáo redirect)
                 if (request.isForMainFrame) return true
                 val sc = u.scheme ?: ""
@@ -161,6 +179,13 @@ class WebPlayerActivity : AppCompatActivity() {
             }
         }
         root.addView(web, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        // Lớp che đen TRƠN (không chữ): che khung xám/hình méo lúc player mới tải, chỉ vài giây đầu.
+        // Tự bỏ ngay khi phim thật bắt đầu chạy (inject.js báo "played"), tối đa 6 giây.
+        cover = FrameLayout(this)
+        cover.setBackgroundColor(Color.BLACK)
+        root.addView(cover, FrameLayout.LayoutParams(MATCH, MATCH))
+        handler.postDelayed({ hideCover() }, 6000)
 
         // Thanh công cụ phía trên
         bar = LinearLayout(this)
@@ -198,6 +223,23 @@ class WebPlayerActivity : AppCompatActivity() {
         return b
     }
 
+    /** value = "giây đang xem|tổng giây". Xem gần hết (>=95%) thì coi như xong, đặt về 0 (giống trình phát native). */
+    private fun saveWebProgress(value: String) {
+        if (filmSlug.isEmpty() || epSlug.isEmpty()) return
+        val parts = value.split("|")
+        if (parts.size != 2) return
+        val pos = (parts[0].toLongOrNull() ?: return) * 1000L
+        val dur = (parts[1].toLongOrNull() ?: return) * 1000L
+        if (dur <= 0) return
+        Settings.saveProgress(filmSlug, epSlug, epName, if (pos >= dur * 0.95) 0L else pos, dur)
+    }
+
+    private fun hideCover() {
+        if (coverGone) return
+        coverGone = true
+        cover.visibility = View.GONE
+    }
+
     private fun goNext() {
         if (EpisodePlayer.hasNext()) EpisodePlayer.next(this)
     }
@@ -214,12 +256,27 @@ class WebPlayerActivity : AppCompatActivity() {
             .show()
     }
 
+    /** Full màn hình: tự xoay ngang (theo cảm biến, xoay được cả 2 chiều ngang) + ẩn thanh hệ thống; thoát thì trả lại. */
+    private fun setFullscreenMode(on: Boolean) {
+        requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        WindowCompat.setDecorFitsSystemWindows(window, !on)
+        val ctl = WindowInsetsControllerCompat(window, window.decorView)
+        if (on) {
+            ctl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            ctl.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            ctl.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     private fun hideCustom() {
         val v = customView ?: return
         root.removeView(v)
         customView = null
         customCallback?.onCustomViewHidden()
         customCallback = null
+        setFullscreenMode(false)
         web.visibility = View.VISIBLE
         bar.visibility = View.VISIBLE
     }

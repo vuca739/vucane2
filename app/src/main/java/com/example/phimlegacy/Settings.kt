@@ -278,6 +278,37 @@ object Settings {
         saveTvStatus(m)
     }
 
+    /** Kênh TV vừa xem (mới nhất đứng đầu, tối đa 20) */
+    fun tvRecent(): List<Channel> {
+        val out = ArrayList<Channel>()
+        try {
+            val a = JSONArray(sp.getString("tvrecent", "[]") ?: "[]")
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                out.add(Channel(o.optString("n"), o.optString("u"), o.optString("l"), o.optString("g")))
+            }
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    @Synchronized
+    fun addTvRecent(c: Channel) {
+        if (c.url.isEmpty()) return
+        val l = ArrayList<Channel>(tvRecent())
+        l.removeAll { it.url == c.url }
+        l.add(0, c)
+        while (l.size > 20) l.removeAt(l.size - 1)
+        val a = JSONArray()
+        for (x in l) a.put(JSONObject().put("n", x.name).put("u", x.url).put("l", x.logo).put("g", x.group))
+        sp.edit().putString("tvrecent", a.toString()).apply()
+    }
+
+    @Synchronized
+    fun clearTvRecent() {
+        sp.edit().remove("tvrecent").apply()
+    }
+
     var tvHideBad: Boolean
         get() = sp.getBoolean("tvHideBad", false)
         set(value) {

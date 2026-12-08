@@ -150,6 +150,7 @@ class TvPage(ctx: Context) : TabPage(ctx) {
 
     override fun onShow() {
         if (loadedUrl != Settings.m3uUrl) reload() else {
+            if (allItems.isNotEmpty()) rebuildVisible() // cập nhật mục "Vừa xem" sau khi xem xong
             syncFromDisk()
             scheduleLazy()
         }
@@ -239,6 +240,12 @@ class TvPage(ctx: Context) : TabPage(ctx) {
     /** Dựng lại danh sách hiển thị; khi bật "Ẩn kênh lỗi" thì bỏ kênh đỏ và nhóm rỗng */
     private fun rebuildVisible() {
         items.clear()
+        // Mục "Vừa xem" ở đầu danh sách
+        val recent = Settings.tvRecent().filter { !hideBad || status[it.url] != BAD }
+        if (recent.isNotEmpty()) {
+            items.add(Item.Header("Vừa xem"))
+            for (r in recent) items.add(Item.Chan(r))
+        }
         if (!hideBad) {
             items.addAll(allItems)
         } else {
@@ -518,7 +525,13 @@ class TvPage(ctx: Context) : TabPage(ctx) {
                 bindDot(card, ch)
                 card.setOnClickListener {
                     val act = context as? android.app.Activity
-                    if (act != null) EpisodePlayer.launchStream(act, ch.url, null, ch.name, false, null, null)
+                    if (act != null) {
+                        TvNav.list = channels().filter { status[it.url] != BAD }.let { l ->
+                            if (l.any { it.url == ch.url }) l else l + ch
+                        }
+                        Settings.addTvRecent(ch)
+                        EpisodePlayer.launchStream(act, ch.url, null, ch.name, false, null, null)
+                    }
                 }
             }
         }

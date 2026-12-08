@@ -33,6 +33,9 @@ class PlayerActivity : AppCompatActivity() {
     private var epSlug = ""
     private var epName = ""
     private var tvMarked = false
+    private var curUrl = ""
+    private var titleView: TextView? = null
+    private var exo: ExoPlayer? = null
     private val isTv: Boolean get() = !series && filmSlug.isEmpty()
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val saver = object : Runnable {
@@ -61,6 +64,7 @@ class PlayerActivity : AppCompatActivity() {
             return
         }
         val referer = intent.getStringExtra("referer")
+        curUrl = url
         title = intent.getStringExtra("title") ?: ""
         series = intent.getBooleanExtra("series", false)
         fallback = intent.getStringExtra("fallback")
@@ -91,7 +95,22 @@ class PlayerActivity : AppCompatActivity() {
         val t = label(title, 14f, Color.WHITE)
         t.maxLines = 1
         t.ellipsize = android.text.TextUtils.TruncateAt.END
+        titleView = t
         bar.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (isTv) {
+            // Nút chuyển kênh: kênh trước / kênh sau / danh sách kênh / kênh vừa xem
+            fun btn(text: String, onClick: () -> Unit) {
+                val b = label(text, 15f, Colors.ACCENT, true)
+                b.gravity = Gravity.CENTER
+                b.setPadding(dp(10), dp(8), dp(10), dp(8))
+                b.setOnClickListener { onClick() }
+                bar.addView(b, LinearLayout.LayoutParams(WRAP, WRAP))
+            }
+            btn("‹ Kênh") { switchBy(-1) }
+            btn("Kênh ›") { switchBy(1) }
+            btn("☰") { showChannelList(false) }
+            btn("Vừa xem") { showChannelList(true) }
+        }
         if (series && EpisodePlayer.hasNext()) {
             val next = label("Tập tiếp ›", 14f, Colors.ACCENT, true)
             next.setPadding(dp(10), dp(8), dp(10), dp(8))
@@ -111,13 +130,15 @@ class PlayerActivity : AppCompatActivity() {
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             .build()
         player = p
+        exo = p
         pv.player = p
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 // Kênh TV phát được thật thì ghi xanh, dù lần kiểm tra trước báo đỏ
                 if (playbackState == Player.STATE_READY && isTv && !tvMarked) {
                     tvMarked = true
-                    Api.background { Settings.setTvResult(url, true) }
+                    val u = curUrl
+                    Api.background { Settings.setTvResult(u, true) }
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     if (filmSlug.isNotEmpty() && epSlug.isNotEmpty()) {
@@ -131,7 +152,8 @@ class PlayerActivity : AppCompatActivity() {
             override fun onPlayerError(error: PlaybackException) {
                 if (isTv && !tvMarked) {
                     tvMarked = true
-                    Api.background { Settings.setTvResult(url, false) }
+                    val u = curUrl
+                    Api.background { Settings.setTvResult(u, false) }
                 }
                 val fb = fallback
                 if (fb != null) {
@@ -151,6 +173,53 @@ class PlayerActivity : AppCompatActivity() {
         p.prepare()
         p.playWhenReady = true
         handler.postDelayed(saver, 5000)
+        if (isTv) Settings.addTvRecent(Channel(title, url, TvNav.list.firstOrNull { it.url == url }?.logo ?: "", TvNav.list.firstOrNull { it.url == url }?.group ?: ""))
+    }
+
+    /** Chuyển sang kênh khác ngay trong trình phát (không thoát ra danh sách) */
+    private fun playChannel(ch: Channel) {
+        val p = exo ?: return
+        curUrl = ch.url
+        title = ch.name
+        titleView?.text = ch.name
+        tvMarked = false
+        Settings.addTvRecent(ch)
+        p.setMediaItem(MediaItem.fromUri(ch.url))
+        p.prepare()
+        p.playWhenReady = true
+        Toast.makeText(this, ch.name, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun switchBy(d: Int) {
+        val l = TvNav.list
+        if (l.isEmpty()) {
+            Toast.makeText(this, "Không có danh sách kênh để chuyển", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val i = l.indexOfFirst { it.url == curUrl }
+        val n = if (i < 0) 0 else ((i + d) % l.size + l.size) % l.size
+        playChannel(l[n])
+    }
+
+    private fun showChannelList(recentOnly: Boolean) {
+        val l: List<Channel> = if (recentOnly) Settings.tvRecent() else TvNav.list
+        if (l.isEmpty()) {
+            Toast.makeText(this, if (recentOnly) "Chưa có kênh nào vừa xem" else "Không có danh sách kênh", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = Array(l.size) { l[it].name }
+        val cur = l.indexOfFirst { it.url == curUrl }
+        val b = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(if (recentOnly) "Kênh vừa xem" else "Chọn kênh")
+            .setSingleChoiceItems(names, cur) { dlg, which ->
+                dlg.dismiss()
+                playChannel(l[which])
+            }
+            .setNegativeButton("Đóng", null)
+        if (recentOnly) b.setNeutralButton("Xoá lịch sử") { _, _ -> Settings.clearTvRecent() }
+        val dlg = b.create()
+        dlg.show()
+        if (cur > 0) dlg.listView?.setSelection(cur)
     }
 
     override fun onStop() {
@@ -164,6 +233,7 @@ class PlayerActivity : AppCompatActivity() {
         saveProgress()
         player?.release()
         player = null
+        exo = null
         super.onDestroy()
     }
 }
